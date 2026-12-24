@@ -1,7 +1,7 @@
 """What the agents are: their prompts and how each is reached. Admins can override the prompts and descriptions
 (prompts.py). A domain agent is configuration, run in-process (G5): a prompt, a gateway service account, and the gateway
 tools it may use, allowed by the backend prefix in the tool name (`<backend id>_<tool>`). Each reads its business context
-through the gateway's own tools (G27)."""
+as files, through the bash tool of its gateway backend (G27)."""
 
 from dataclasses import dataclass
 
@@ -53,12 +53,16 @@ Formatting (your reply is rendered as GitHub-flavoured Markdown):
 
 def _context_first(domain: str) -> str:
     return f"""
-Before you query any data, load the {domain} business context with the gateway's context
-tools (list_domains, get_domain_context, search_context, load_sql_example, list_sources).
+Before you query any data, read the {domain} business context. It is a folder of files that you
+read with the gateway's bash tool (its name ends in "bash"):
+- Start with `cat README.md`, then read the files it points to for your task.
+- If a command's output is cut off, read the rest in further calls until you reach the end:
+  what you need may be in the part that was cut.
+- list_sources shows which data sources you can query.
 Use the definitions, tables and SQL examples you find there; do not guess table or metric names.
 
 Work autonomously until you can answer the task. When you are done, write a final answer that:
-- answers the task directly, with the numbers;
+- answers the task directly, with the numbers exactly as the queries returned them: never round;
 - states the time range, filters and definitions you used;
 - includes the SQL you ran.
 This final answer is all the orchestrator will see, so make it complete.

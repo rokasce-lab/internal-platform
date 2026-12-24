@@ -1,7 +1,9 @@
+from dataclasses import replace
+
 import httpx
 import pytest
 from conftest import sign_in
-from standins import World
+from standins import World, call
 from test_chat import KEY, ask
 
 from agent_chat import db, prompts
@@ -83,6 +85,41 @@ def test_a_turn_uses_the_saved_prompts_and_its_trace_says_which(root: httpx.Clie
         "default",
     )
     assert spans["finance"]["attrs"]["promptVersion"] == 3
+
+
+@pytest.mark.parametrize(
+    ("agent", "own_tool"), [("finance", "bq-finance_run_query"), ("nordsec_base", "bq-nordsec-base_run_query")]
+)
+def test_a_domain_agent_is_sent_to_the_context_files(
+    ana: httpx.Client, world: World, agent: str, own_tool: str
+) -> None:
+    replies = iter([[call(agent, task="Revenue?")], "42", "42"])
+    world.model = lambda messages: next(replies)
+    ask(ana, "Revenue?")
+
+    request = world.model_requests[1]
+    assert [tool["function"]["name"] for tool in request["tools"]] == [own_tool]
+    system = request["messages"][0]
+    assert system["role"] == "system"
+    # The data backend serves the context as files, starting at README.md, and no longer has the four tools.
+    assert "`cat README.md`" in system["content"]
+    removed = ("list_domains", "get_domain_context", "search_context", "load_sql_example")
+    assert [name for name in removed if name in system["content"]] == []
+
+
+def test_a_new_default_leaves_edited_prompts_alone(root: httpx.Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    edited, untouched = "finance.instructions", "nordsec_base.instructions"
+    root.post(f"/api/prompts/{edited}", json={"text": "You count money."})
+    for key in (edited, untouched):  # the next release has other defaults
+        monkeypatch.setitem(prompts.EDITABLE, key, replace(prompts.EDITABLE[key], defaultText="The new default."))
+
+    now = listed(root)
+    assert (now[edited]["text"], now[edited]["version"]) == ("You count money.", 1)
+    assert now[edited]["defaultText"] == "The new default."  # the page offers it
+    assert (now[untouched]["text"], now[untouched]["version"]) == ("The new default.", "default")
+
+    root.post(f"/api/prompts/{edited}", json={})
+    assert listed(root)[edited]["text"] == "The new default."
 
 
 def test_the_tool_api_asks_for_no_charts(root: httpx.Client, world: World) -> None:
