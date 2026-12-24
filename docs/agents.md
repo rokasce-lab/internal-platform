@@ -35,8 +35,8 @@ flowchart LR
 | `model` | optional: a model id to use instead of `NEXOS_MODEL_ID` | domain |
 | `gateway.key_env` | the variable with its service account key, `MCP_KEY_...`. Each agent has its own | domain |
 | `gateway.tool_prefix` | it gets only the gateway tools whose names start with this: a backend's id and `_` | domain |
-| `http.agent_id_env` | the variable with its id in nexos.ai. The agent is off while that is empty | external |
-| `http.api_key_env` | the variable with the key to call it with | external |
+| `http.agent_id_env` | the variable with its id in nexos.ai. The agent is off while that is empty. Each agent has its own | external |
+| `http.api_key_env` | the variable with the key to call it with. Agents may share one | external |
 
 All are required unless marked optional. **Never put a secret in these files,** only the names of variables.
 
@@ -60,6 +60,8 @@ The agents can't be loaded:
 - A missing, unknown or malformed field.
 - An `id` that another file has.
 - A `gateway.key_env` that another file has: two agents never share a service account.
+- An `http.agent_id_env` that another file has: each external agent is its own agent in nexos.ai. They may share an
+  `http.api_key_env`.
 - A tool prefix that isn't a backend's id and `_`.
 - A variable that isn't set: `gateway.key_env` for an agent with `web_chat`, unless `MCP_GATEWAY_CREDENTIAL` is
   `person-assertion`, which doesn't use it; and `http.api_key_env` for an external agent that is on.

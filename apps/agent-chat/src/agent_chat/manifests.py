@@ -78,7 +78,8 @@ class Http(_Strict):
     """How an external agent is called: at NEXOS_API_URL, with these."""
 
     agent_id_env: Annotated[str, _variable()]
-    """The variable with its id in nexos.ai. The agent is off while it is empty."""
+    """The variable with its id in nexos.ai. The agent is off while it is empty. No two agents share
+    one."""
     api_key_env: Annotated[str, _variable()]
 
 
@@ -171,16 +172,17 @@ def _load(folder: Path) -> tuple[Agent, ...]:
         raise ManifestError(f"There are no agent files (*.yaml) in {folder}. Set AGENTS_DIR to their folder.")
     found: list[Agent] = []
     problems: list[str] = []
-    ids: dict[str, str] = {}  # the file that has each, by name
-    keys: dict[str, str] = {}
+    used: dict[tuple[str, str], str] = {}  # the name of the file that has each field's value
     for file in files:
         agent, wrong = _read(file)
         if agent:
-            if (first := ids.setdefault(agent.id, file.name)) != file.name:
-                wrong.append(f"id: already used in {first}")
             if isinstance(agent, DomainAgent):
-                if (first := keys.setdefault(agent.gateway.key_env, file.name)) != file.name:
-                    wrong.append(f"gateway.key_env: already used in {first}")
+                account = ("gateway.key_env", agent.gateway.key_env)
+            else:
+                account = ("http.agent_id_env", agent.http.agent_id_env)
+            for own in (("id", agent.id), account):
+                if (first := used.setdefault(own, file.name)) != file.name:
+                    wrong.append(f"{own[0]}: already used in {first}")
             found.append(agent)
         problems += [f"{file}: {problem}" for problem in wrong]
     if problems:

@@ -220,6 +220,18 @@ def test_two_agents_cannot_share_a_service_account(write: Write, monkeypatch: py
     assert problems() == [f"{copy}: gateway.key_env: already used in crm.yaml"]
 
 
+def test_two_agents_cannot_be_the_same_hosted_agent(write: Write) -> None:
+    write("hosted.yaml", EXTERNAL)
+    copy = write("other.yaml", EXTERNAL | {"id": "other"})
+    assert problems() == [f"{copy}: http.agent_id_env: already used in hosted.yaml"]
+
+
+def test_hosted_agents_can_share_the_key_to_call_them(write: Write) -> None:
+    write("hosted.yaml", EXTERNAL)
+    write("other.yaml", EXTERNAL | {"id": "other", "http": EXTERNAL["http"] | {"agent_id_env": "OTHER_ID"}})
+    assert [agent.id for agent in manifests.agents()] == ["hosted", "other"]
+
+
 def test_a_problem_stops_the_server(write: Write) -> None:
     from agent_chat import main  # not above: it reads UI_DIR, which conftest.py sets first
 
