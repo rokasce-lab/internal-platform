@@ -1,7 +1,8 @@
 """All configuration comes from environment variables (.env.example has the list), read when they are used."""
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 
 
 def optional(name: str, fallback: str = "") -> str:
@@ -56,3 +57,43 @@ def sign_in_domain() -> str:
 def sign_in_emails() -> set[str]:
     """The people who may sign in whatever their domain."""
     return {email.lower() for email in names("OIDC_ALLOWED_EMAILS")}
+
+
+def names_the_person() -> bool:
+    """Whether the MCP gateway is told who asked (delegation.py) instead of getting the agent's service account key."""
+    match optional("MCP_GATEWAY_CREDENTIAL", "service-key"):
+        case "service-key":
+            return False
+        case "person-assertion":
+            return True
+    raise RuntimeError('MCP_GATEWAY_CREDENTIAL must be "service-key" or "person-assertion".')
+
+
+@dataclass(frozen=True)
+class Assertion:
+    """What the platform signs its assertions to the MCP gateway with."""
+
+    issuer: str  # this platform's client id at the gateway
+    audience: str  # the gateway's name for itself
+    key_id: str
+    key: str = field(repr=False)  # a private key, PEM
+
+
+def assertion() -> Assertion:
+    return Assertion(
+        issuer=required("MCP_ASSERTION_ISSUER"),
+        audience=required("MCP_ASSERTION_AUDIENCE"),
+        key_id=required("MCP_ASSERTION_KEY_ID"),
+        key=_pem("MCP_ASSERTION_KEY"),
+    )
+
+
+def _pem(name: str) -> str:
+    """The variable has the PEM itself or the path of a file with it."""
+    value = required(name)
+    if value.startswith("-----BEGIN"):
+        return value
+    try:
+        return Path(value).read_text()
+    except OSError, ValueError:  # says nothing of the value: it may be a key pasted wrong
+        raise RuntimeError(f"{name} is neither a PEM private key nor the path of a readable file.") from None

@@ -1,6 +1,6 @@
 """Sessions: who signed in at the provider (oidc.py), in a signed cookie; and the tool API's keys.
 
-The app reaches the MCP gateway with service accounts, not with the person's identity (G32, G34).
+The app reaches the MCP gateway with service accounts (G32, G34), or names the person to it (delegation.py).
 """
 
 import base64

@@ -48,7 +48,7 @@ Configuration and secrets are GitLab CI/CD variables; see [`apps/agent-chat/.env
 ```
 Chat page (React, AI SDK's useChat)
   └─ server (FastAPI): orchestrator (routes only, calls agents in parallel)
-       ├─ finance agent        ─┐  in-process; own gateway service account (tool API: the caller's);
+       ├─ finance agent        ─┐  in-process; own gateway service account or the person's rights (tool API: the caller's account);
        ├─ nordsec-base agent   ─┴─ tools allowed by backend prefix → MCP gateway
        └─ apps-data agent (nexos.ai, over HTTP; people's turns only)
 Models: nexos.ai, one model for every agent.
@@ -63,12 +63,18 @@ Models: nexos.ai, one model for every agent.
 | `definitions.py` | what the agents are: default prompts, gateway accounts, allowed tools |
 | `prompts.py` | the prompts as admins edited them at `/admin/prompts`, with versions |
 | `agents.py` | one turn: the orchestrator calling the domain agents and the external one |
+| `delegation.py` | the signed assertion that names the person to the MCP gateway |
 | `loop.py` | one agent run: model call, tool calls, repeat |
 | `messages.py` | the chat page's message format (the AI SDK's UI messages and stream) |
 | `tracer.py`, `db.py` | traces and conversations in SQLite |
 | `business_context.py` | the pass-through to business-context-service |
 
-- **Auth:** sign-in at an OpenID Connect provider, which is only configuration (`OIDC_*` in [`.env.example`](apps/agent-chat/.env.example)); then a signed session cookie for 12 hours with the person's verified email and the provider's id for them (`sub`). Only people on `OIDC_ALLOWED_EMAILS` or of `OIDC_ALLOWED_DOMAIN` may sign in, and nobody when neither is set: allow only those who may see what the agents can read. This is checked at every request, so someone taken out of these settings is signed out at their next one. Someone removed only at the provider keeps their session until it ends, up to 12 hours. Agents reach the MCP gateway with service accounts (their own for people, the calling program's for the tool API), so the gateway audit sees only them; the app's trace is the record of who asked. Per-user identity through mcp-auth OAuth is the next iteration.
+- **Auth:** sign-in at an OpenID Connect provider, which is only configuration (`OIDC_*` in [`.env.example`](apps/agent-chat/.env.example)); then a signed session cookie for 12 hours with the person's verified email and the provider's id for them (`sub`). Only people on `OIDC_ALLOWED_EMAILS` or of `OIDC_ALLOWED_DOMAIN` may sign in, and nobody when neither is set: allow only those who may see what the agents can read. This is checked at every request, so someone taken out of these settings is signed out at their next one. Someone removed only at the provider keeps their session until it ends, up to 12 hours. By default agents reach the MCP gateway with service accounts (their own for people, the calling program's for the tool API), so the gateway audit sees only them; the app's trace is the record of who asked.
+- **Asking as yourself** (`MCP_GATEWAY_CREDENTIAL=person-assertion`, off by default until the gateway supports it): for a signed-in person, agents send the gateway a JWT that names them instead of the service account key, so the gateway can apply that person's rights.
+  - *Claims:* `iss` (this platform's client id), `sub` (the sign-in provider's id for the person), `email`, `aud` (the gateway), `iat`, `exp` (5 minutes after `iat`), `jti`, `act` (`client_id`: this platform; `sub`: the agent's id) and `run_id` (the turn's id). Signed with ES256 or RS256, with a `kid`. **This format must be agreed with the gateway's owners and may change**; it is all in `delegation.py`.
+  - *Use:* an assertion serves all of one agent run's requests until it has under a minute left, then a new one is made. Each agent run opens its own gateway session and reads its own tool list, so neither is ever shared between people.
+  - *Refusal:* on a 401 or 403 the agent reports that the person has no access. It never falls back to the service account key.
+  - *Not covered:* turns from the tool API have no person and use the calling program's service account key (an agent span's `gatewayCredential` says which was used), and the nexos.ai agent reaches the gateway under its own identity.
 - **Tracing:** every turn is stored as a span tree (orchestrator, agents, model calls with tokens and latency, MCP tool calls with arguments and results, external agent calls). Step cards show in the chat; `/debug` shows the waterfall and full payloads. People see their own traces, `ADMIN_EMAILS` see all.
 - **Joining traces to the gateway's usage log:** every request to the MCP gateway carries `X-Request-Id`, the id of the span it is made for: a tool call's own span, or the agent's span for the rest of the connection (handshake, tool list). So a usage-log row's `request_id` is a span's `id`. Tool calls and tool lists also carry W3C trace context (`traceparent` in the MCP request's `_meta`): the trace id is the turn's id without dashes, the parent id the first 16 hex digits of the span's. Both are in the span's attributes (`requestId`, `traceparent`).
 - **Tool API:** `POST /api/agent` with `Authorization: Bearer <key from API_KEYS>` and `{ "message": "...", "conversationId": "optional" }` waits up to 10 s. If the run is done it returns `200 { status: "done", answer, runId, conversationId, traceUrl }` (or `status: "error"` with `error`). Otherwise it returns `202 { status: "running", pollUrl, ... }`: `GET` the `pollUrl` with the same key every few seconds until the status changes. This is because a proxy in the vibe environment cuts every request at ~15 s.
@@ -100,4 +106,5 @@ pnpm test && pnpm typecheck
 - **Sign-in provider:** sign-in is tested against a stand-in only. Check on the first run that the real provider gives `email` and `email_verified`, in the ID token or at its UserInfo endpoint; the log says why a sign-in was refused.
 - **nexos apps-data agent:** [`agents.py`](apps/agent-chat/src/agent_chat/agents.py) calls it on the chat completions endpoint with the agent id as `model` and an agent-scope key in `X-Api-Key`, the same call legal-monitor makes. Not yet tried against the real agent.
 - **Request ids:** that the gateway passes `X-Request-Id` on unchanged to the servers that write the usage log. The tests only check what this server sends.
+- **Person assertions:** tested against a stand-in only. To agree with the gateway's owners: the claims and `act`'s shape; that one `jti` may come with many requests; that a session goes on when its assertion is replaced by a newer one for the same person; how they get the public key; how much clock difference they allow.
 - **ToolHive handshake:** the MCP client skips the newer protocol discovery and starts with `initialize`. Check against the gateway on the first run.
