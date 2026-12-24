@@ -15,7 +15,7 @@ from openai import AsyncOpenAI
 
 from . import settings
 from .messages import Emit, assistant, clean
-from .tracer import Tracer, error_text
+from .tracer import Span, Tracer, error_text
 
 
 @dataclass
@@ -23,8 +23,8 @@ class Tool:
     name: str
     description: str
     parameters: dict[str, Any]  # JSON Schema
-    run: Callable[[dict[str, Any], str, Callable[[Any], None]], Awaitable[Any]]
-    """run(arguments, its span's id, progress): progress shows an unfinished output on the page."""
+    run: Callable[[dict[str, Any], Span, Callable[[Any], None]], Awaitable[Any]]
+    """run(arguments, its span, progress): progress shows an unfinished output on the page."""
     output_text: Callable[[Any], str]
     """What the model reads of the output."""
     dynamic: bool = False
@@ -72,7 +72,7 @@ async def run_agent(
                 if name not in by_name:
                     raise ValueError(f"There is no tool {name}.")
                 tool = by_name[name]
-                span.output = await tool.run(arguments, span.id, lambda output: show(output, preliminary=True))
+                span.output = await tool.run(arguments, span, lambda output: show(output, preliminary=True))
             show(span.output)
             content = tool.output_text(span.output)
         except Exception as error:  # the model reads what went wrong and decides what to do

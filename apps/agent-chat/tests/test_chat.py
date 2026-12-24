@@ -97,6 +97,52 @@ def test_a_question_goes_through_an_agent_and_the_gateway(ana: httpx.Client, wor
     assert all(span["endedAt"] for span in turn["spans"])
 
 
+def assert_joined(turn: dict[str, Any], span: dict[str, Any], request: dict[str, Any]) -> None:
+    """The gateway got the span's id, and the trace says so."""
+    traceparent = f"00-{turn['id'].replace('-', '')}-{span['id'].replace('-', '')[:16]}-01"
+    assert request["headers"]["x-request-id"] == span["id"] == span["attrs"]["requestId"]
+    assert request["body"]["params"]["_meta"]["traceparent"] == traceparent == span["attrs"]["traceparent"]
+
+
+def test_gateway_calls_carry_the_id_of_their_span(ana: httpx.Client, world: World) -> None:
+    usual = world.model
+    queries = ["SELECT 1", "SELECT missing", "SELECT 3"]  # the second one fails
+    world.model = lambda messages: (
+        [call("bq-finance_run_query", sql=sql) for sql in queries]
+        if "finance domain agent" in messages[0]["content"] and messages[-1]["role"] == "user"
+        else usual(messages)
+    )
+    ask(ana, "What was revenue?")
+
+    [turn] = ana.get("/api/conversations/c1/trace").json()["turns"]
+    spans = {span["input"]["sql"]: span for span in turn["spans"] if span["name"] == "bq-finance_run_query"}
+    calls = [request for request in world.gateway_requests if request["body"].get("method") == "tools/call"]
+    assert sorted(request["body"]["params"]["arguments"]["sql"] for request in calls) == sorted(queries)
+    assert len({span["id"] for span in spans.values()}) == 3
+    for request in calls:
+        assert_joined(turn, spans[request["body"]["params"]["arguments"]["sql"]], request)
+
+    # Everything else on the connection is the agent's.
+    [agent] = [span for span in turn["spans"] if (span["kind"], span["name"]) == ("agent", "finance")]
+    others = [request for request in world.gateway_requests if request not in calls]
+    assert {"initialize", "tools/list"} <= {request["body"].get("method") for request in others}
+    assert "DELETE" in {request["method"] for request in others}
+    assert {request["headers"]["x-request-id"] for request in others} == {agent["id"]}
+    for request in others:
+        if request["body"].get("method") == "tools/list":
+            assert_joined(turn, agent, request)
+
+
+def test_a_refused_gateway_call_still_records_its_id(ana: httpx.Client, world: World) -> None:
+    world.gateway_status = 503
+    ask(ana, "What was revenue?")
+    [turn] = ana.get("/api/conversations/c1/trace").json()["turns"]
+    [agent] = [span for span in turn["spans"] if (span["kind"], span["name"]) == ("agent", "finance")]
+    assert agent["status"] == "error"
+    assert world.gateway_requests
+    assert {request["headers"]["x-request-id"] for request in world.gateway_requests} == {agent["attrs"]["requestId"]}
+
+
 def test_the_next_question_carries_the_conversation(ana: httpx.Client, world: World) -> None:
     ask(ana, "What was revenue?")
     world.model_requests.clear()
