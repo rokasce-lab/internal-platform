@@ -14,7 +14,7 @@ dependencies = [
 
 [project.scripts]
 agent-chat = "agent_chat.main:main"
-agent-chat-hash-password = "[REDACTED]"
+agent-chat-hash-password = "agent_chat.auth:print_app_user"
 
 [build-system]
 requires = ["uv_build>=0.13.1,<0.14.0"]

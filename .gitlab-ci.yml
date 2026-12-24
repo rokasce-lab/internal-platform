@@ -2,11 +2,11 @@
 # environment expects (one image per repo, short SHA tag on main).
 include:
   # Build and publish on git tags
-  - component: $CI_SERVER_FQDN/[REDACTED-GITLAB-PATH]/components/docker/build-image@0
+  - component: $CI_SERVER_FQDN/PLACEHOLDER-GITLAB-PATH/components/docker/build-image@0
     inputs:
       job_name: "build:release"
   # Build and publish on commits to main
-  - component: $CI_SERVER_FQDN/[REDACTED-GITLAB-PATH]/components/docker/build-image@0
+  - component: $CI_SERVER_FQDN/PLACEHOLDER-GITLAB-PATH/components/docker/build-image@0
     inputs:
       job_name: "build"
       rules:

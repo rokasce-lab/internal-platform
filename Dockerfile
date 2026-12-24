@@ -12,7 +12,7 @@ RUN npm install --global pnpm@10.17.0
 WORKDIR /pages
 COPY apps/agent-chat-ui/package.json apps/agent-chat-ui/pnpm-lock.yaml apps/agent-chat-ui/.npmrc ./
 RUN --mount=type=secret,id=npm_token,required=false \
-    token="[REDACTED]"; \
+    token="$(cat /run/secrets/npm_token 2>/dev/null || true)"; \
     NPM_AUTH_TOKEN="${token:-none}" pnpm install --frozen-lockfile
 COPY apps/agent-chat-ui/ ./
 RUN NPM_AUTH_TOKEN=none pnpm test && NPM_AUTH_TOKEN=none pnpm build

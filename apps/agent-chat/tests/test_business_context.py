@@ -13,7 +13,7 @@ def test_without_a_session_nothing_reaches_the_service(visitor: httpx.Client, wo
 def test_the_service_gets_the_token_and_the_email_never_the_browsers_own_headers(
     ana: httpx.Client, world: World
 ) -> None:
-    forged = {"authorization": "[REDACTED]", "x-user-email": "boss@example.com", "accept": "application/json"}
+    forged = {"authorization": "Bearer forged", "x-user-email": "boss@example.com", "accept": "application/json"}
     assert ana.get(f"{API}/v1/products/a%2Fb%20c?a=b&c=d%20e", headers=forged).status_code == 200
     [seen] = world.service_requests
     assert seen["url"] == "/service/v1/products/a%2Fb%20c?a=b&c=d%20e"

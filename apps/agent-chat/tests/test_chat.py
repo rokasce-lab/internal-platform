@@ -356,7 +356,7 @@ def test_error_text_looks_inside_groups() -> None:
     assert error_text(ExceptionGroup("x", [ExceptionGroup("y", [ValueError("no")])])) == "ValueError: no"
 
 
-KEY = {"authorization": "[REDACTED]", "sec-fetch-site": ""}
+KEY = {"authorization": "Bearer key-1", "sec-fetch-site": ""}
 
 
 def test_the_tool_api(visitor: httpx.Client, world: World) -> None:
@@ -398,7 +398,7 @@ def test_a_long_tool_api_run_is_polled(visitor: httpx.Client, world: World, monk
     assert answer["metadata"] == {"turnId": run["runId"]}
 
     monkeypatch.setenv("API_KEYS", "evals:key-1,other:key-2")
-    assert visitor.get(path, headers={"authorization": "[REDACTED]"}).status_code == 404
+    assert visitor.get(path, headers={"authorization": "Bearer key-2"}).status_code == 404
     assert visitor.get(path).status_code == 401
     assert visitor.get("/api/agent/runs/none", headers=KEY).status_code == 404
 
@@ -410,7 +410,12 @@ def test_the_tool_api_refuses(ana: httpx.Client) -> None:
         answer = ana.post("/api/agent", headers=headers, **request)
         return answer.status_code, answer.json()["error"]
 
-    for headers in ({}, {"authorization": "[REDACTED]"}, {"authorization": "key-1"}, {"authorization": "[REDACTED]"}):
+    for headers in (
+        {},
+        {"authorization": "Bearer wrong-key"},
+        {"authorization": "key-1"},
+        {"authorization": "Basic key-1"},
+    ):
         assert refusal(headers, json={"message": "hi"}) == (401, "invalid or missing API key")
     assert refusal(KEY, content="{") == (400, "body must be JSON")
     assert refusal(KEY, json=["message"]) == (400, '"message" is required')
