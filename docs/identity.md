@@ -19,8 +19,9 @@ Nobody asks as the third kind of identity. It is only what a workflow's runs run
 |---|---|---|---|
 | Person, web chat | `service-key` (default) | the agent's key, `MCP_KEY_*` | the agent's service account, the same for everyone |
 | Person, web chat | `person-assertion` | a short-lived token signed by the platform | the person, with the agent named as acting for them |
-| Program, tool API | either | the program's key, from `API_GATEWAY_KEYS` | the program's service account |
+| Program, tool API or [a workflow's step](#in-a-workflows-step) | either | the program's key, from `API_GATEWAY_KEYS` | the program's service account |
 | Program without a key in `API_GATEWAY_KEYS` | either | nothing: no call is made | nobody |
+| Person, [a workflow's step](#in-a-workflows-step) | either | nothing: no call is made | nobody |
 | Person, through the apps data agent | either | whatever nexos.ai sends; the platform isn't involved | the hosted agent's own nexos.ai identity |
 | Workflow run with a service identity | either | the service identity's key, from the variable its workflow names | the workflow's service account, whoever started the run |
 

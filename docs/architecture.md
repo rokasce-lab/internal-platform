@@ -91,9 +91,9 @@ flowchart TB
   uc --> gw
 ```
 
-An arrow means "imports". Left out to keep it readable: every layer may
-import `core`, `entrypoints` may import every layer below it, and `main.py` may import them all. Nothing imports
-upwards: `core` imports no layer, and only `main.py` imports `entrypoints`.
+An arrow means "imports". Left out to keep it readable: every layer may import `core`, `entrypoints` may import
+every layer below it, and `main.py` may import them all. Nothing imports upwards: `core` imports no layer, and only
+`main.py` imports `entrypoints`.
 
 | Layer | What it owns | May import |
 |---|---|---|
@@ -637,8 +637,8 @@ erDiagram
 ```
 
 Times are milliseconds since 1970 (UTC). Deleting a conversation deletes its turns, their spans and their runs. Deleting
-a workflow run deletes its steps, their items and their spans. `parent_id` is not a declared foreign key. `prompt_versions` has no
-link in the schema either: a trace names the versions in its attributes.
+a workflow run deletes its steps, their items and their spans. `parent_id` is not a declared foreign key.
+`prompt_versions` has no link in the schema either: a trace names the versions in its attributes.
 
 ## Limits of the current deployment
 
