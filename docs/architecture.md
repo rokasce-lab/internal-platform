@@ -354,7 +354,8 @@ Workflow("partnerships-news", "1", steps, settings=(TUNING, EVENT_TYPES))
   schema refuses, stops the server with the workflow, the file and the field: `Workflow partnerships-news:
   .../tuning.yaml: keep_score: Input should be less than or equal to 100`.
 - **Each run keeps a copy.** When a run is created, the checked values of every source and their version, the SHA-256
-  of the file's content, are written to the run's `context`: `[{name, version, values}]`.
+  of the file's content, are written to the run's `context`: `[{name, version, values}]`. Together they must be JSON of
+  at most 256 Ki characters, as a step's result, or the server doesn't start.
 - **Steps compute with the copy**, in every attempt and after a restart, not with the file as it is now. A run that a
   deploy cut short goes on with the values it started with. A copy that the workflow's schema now refuses, or a run
   without one, fails the run before any step: change the workflow's `version` along with a schema.
