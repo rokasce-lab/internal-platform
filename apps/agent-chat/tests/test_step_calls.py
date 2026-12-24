@@ -195,6 +195,20 @@ def test_a_tool_that_the_identity_is_not_offered_ends_the_step_at_once(world: Wo
     assert span["error"].startswith("NotGranted: The run's identity is not granted the tool crm_delete_everything")
 
 
+def test_a_refused_call_in_a_task_group_ends_the_step_at_once(world: World) -> None:
+    """A TaskGroup raises what its tasks raise as a group: a refusal in it still isn't tried again."""
+
+    async def fetch(context: StepContext) -> None:
+        async with asyncio.TaskGroup() as group:
+            group.create_task(context.call_tool("crm_delete_everything"))
+
+    world.errand["fetch"] = fetch
+    run = carry_out(started_by=PROGRAM)
+    assert run["status"] == "failed"
+    assert "GiveUp: The run's identity is not granted the tool crm_delete_everything" in run["error"]
+    assert attempts(run) == [("fetch", 1, "failed")]
+
+
 def test_every_call_of_a_step_carries_its_idempotency_key(world: World) -> None:
     """The same key in every attempt at the step, so that a connector does not repeat a write it has done; another
     step's differs."""

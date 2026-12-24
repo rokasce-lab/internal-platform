@@ -32,7 +32,7 @@ from typing import Any, Literal
 from ..context.workflow_settings import Loaded, Settings, SettingsError, load
 from ..core import db, settings
 from ..core.messages import clean
-from ..core.tracer import error_text, step_attempt
+from ..core.tracer import error_text, first_error, step_attempt
 from ..gateways import mcp
 from ..identity import auth
 from ..identity.credentials import NoDataAccess, RunsAs, ServiceIdentity, StartedBy
@@ -81,10 +81,12 @@ class StepContext:
         so does a gateway that can't be reached. GiveUp when what the run runs as has no credential for the gateway
         (nobody else's is used instead), and when that identity is not granted the tool: another attempt can't change
         either. Each call is sent an idempotency key as `idempotencyKey` in the request's `_meta`: inside `once`, the
-        item's; else the step's. A connector that writes remembers a key only once it has written for it: a call to the
-        same tool with a key it has written for doesn't write again and answers with the first call's result, and a
-        call that wrote nothing isn't remembered, so the next one with that key is a fresh try. So a step that writes
-        more than once makes each write inside `once`."""
+        item's; else the step's. A connector that writes keeps each key, for each tool, in one of three states: (1) no
+        call with it has written: a call is a fresh try; (2) a call with it is still under way: a second call doesn't
+        start another write, it waits for the first call's outcome or fails so that it can be tried again later; (3) a
+        call with it has written: the connector doesn't write again and answers with the first call's result. A call
+        that failed without writing returns the key to state 1. State 2 matters as a step's time limit can be shorter
+        than the gateway's wait for a backend. A step that writes more than once makes each write inside `once`."""
         try:
             return await mcp.call_tool(self.runs_as, name, arguments or {}, _item_key.get() or self.idempotency_key)
         except (NoDataAccess, mcp.NotGranted) as error:
@@ -327,7 +329,7 @@ async def _do(
             text = f"timed out after {step.timeout_s:g} s" if limit.expired() else error_text(error)[:MAX_ERROR]
             db.finish_step(id, "failed", None, text)
             failures.append(text)
-            if isinstance(error, GiveUp):
+            if isinstance(first_error(error), GiveUp):
                 break
         else:
             db.finish_step(id, "succeeded", output, None)

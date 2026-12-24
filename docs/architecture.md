@@ -395,11 +395,16 @@ stateDiagram-v2
     not granted the tool: another attempt would be refused too.
   - *Written once:* every call carries an idempotency key as `idempotencyKey` in the MCP request's `_meta`, the same
     in every attempt and after a restart: inside `context.once`, the item's (the step's key and the item's name);
-    else the step's. The contract: a connector that writes remembers a key only once it has written for it. A call to
-    the same tool with a key it has written for does not write again and answers with the first call's result, so a
-    retried write succeeds without being repeated. A call that wrote nothing (the write failed) is not remembered, so
-    the next call with that key is a fresh try. A step that writes more than once makes each write inside
-    `context.once`.
+    else the step's. The contract: a connector that writes keeps each key, for each tool, in one of three states:
+    1. no call with it has written: a call is a fresh try;
+    2. a call with it is still under way: a second call doesn't start another write, it waits for the first call's
+       outcome or fails so that it can be tried again later;
+    3. a call with it has written: the connector doesn't write again and answers with the first call's result.
+
+    A call that failed without writing returns the key to state 1. So a retried write succeeds without being repeated.
+    State 2 matters as a step's time limit (60 s by default) can be shorter than the gateway's wait for a backend: the
+    next attempt may come while the first write is still going on. A step that writes more than once makes each write
+    inside `context.once`.
   - *When it fails:* a tool that says it failed raises `ToolError` from `agent_chat.gateways`, which the step may catch
     and go on. Whether the failure is about one item or about the whole service is the step's to say. Any other error,
     such as a gateway that is down, is raised as the client raises it. Left alone, each fails the attempt, which is
