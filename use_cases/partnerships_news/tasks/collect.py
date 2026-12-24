@@ -1,5 +1,6 @@
 """Step 1: ask the news source for recent articles about each company."""
 
+import logging
 from datetime import UTC, date, datetime, timedelta
 from itertools import islice
 from typing import Any
@@ -10,6 +11,8 @@ from .. import checks, parameters, sources
 from ..asking import NoAnswer
 from ..parameters import Company
 from ..sources import NewsSource
+
+log = logging.getLogger("uvicorn.error")
 
 MAX_PER_COMPANY = 5
 """Articles kept for one company: the first ones the source gave that pass the check."""
@@ -49,10 +52,11 @@ async def _since(since: date | None) -> str:
 async def _search(
     context: StepContext, source: NewsSource, company: Company, since: date
 ) -> list[dict[str, Any]] | None:
-    """None when the source has no answer for this company."""
+    """None when the source has no answer for this company: the log says why."""
     try:
         found = await source.articles(company, since, context.add_usage)
-    except NoAnswer:
+    except NoAnswer as error:
+        log.warning("Run %s: company %r was not searched: %r", context.run_id, company.id, str(error))
         return None
     usable = (checked for item in found if (checked := checks.article(item, since)))
     return list(islice(usable, MAX_PER_COMPANY))

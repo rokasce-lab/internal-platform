@@ -3,6 +3,7 @@ its workflow runs here against the tests' model, with a news source of the tests
 
 import asyncio
 import json
+import logging
 import sys
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -507,7 +508,7 @@ def test_an_article_that_the_model_refuses_does_not_fail_the_others(world: World
     assert (result["counts"]["collected"], result["counts"]["unclassified"]) == (3, 1)
 
 
-@pytest.mark.parametrize("status", [400, 404, 422])
+@pytest.mark.parametrize("status", [400, 422])
 def test_a_run_whose_only_article_is_refused_succeeds(world: World, found: dict, status: int) -> None:
     found["c-1"] = [article("Fraud")]
     world.model = lambda messages: Response("content filter", status)
@@ -603,18 +604,21 @@ def test_a_search_that_is_refused_does_not_fail_the_others(
 
 
 def test_a_run_whose_only_search_is_refused_succeeds(
-    world: World, unconfigured: None, monkeypatch: pytest.MonkeyPatch
+    world: World, unconfigured: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setenv("PARTNERSHIPS_NEWS_SEARCH_MODEL", "a-model-that-searches")
     world.model = lambda messages: Response("content filter", 400)
-    run = carry_out({"companies": [ACME], "since": SINCE})
+    with caplog.at_level(logging.WARNING, "uvicorn.error"):
+        run = carry_out({"companies": [ACME], "since": SINCE})
+    [warning] = [message for message in caplog.messages if "not searched" in message]
+    assert run["id"] in warning and "'c-1'" in warning and "400" in warning
     assert attempts(run)[0] == ("collect", 1, "succeeded")
     assert searched(world) == ["Company: Acme Pay"] * 2
     result = outputs(run)["deliver"]
     assert (result["events"], result["not_searched"], result["counts"]["not_searched"]) == ([], ["c-1"], 1)
 
 
-@pytest.mark.parametrize("status", [401, 403, 408, 429, 503])
+@pytest.mark.parametrize("status", [401, 402, 403, 404, 408, 429, 503])
 def test_a_search_service_that_fails_is_the_runners_to_try_again(
     world: World, unconfigured: None, monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
@@ -625,6 +629,23 @@ def test_a_search_service_that_fails_is_the_runners_to_try_again(
     run = carry_out({"companies": [ACME], "since": SINCE})
     assert attempts(run)[:2] == [("collect", 1, "failed"), ("collect", 2, "succeeded")]
     assert outputs(run)["deliver"]["not_searched"] == []
+
+
+@pytest.mark.parametrize("status", [402, 404])
+@pytest.mark.parametrize("step", ["collect", "classify"])
+def test_a_wrong_setup_fails_the_run_and_says_why(
+    world: World, unconfigured: None, monkeypatch: pytest.MonkeyPatch, step: str, status: int
+) -> None:
+    """As with a model id that the gateway doesn't know, in the setting of either model, or an empty account."""
+    monkeypatch.setenv("PARTNERSHIPS_NEWS_SEARCH_MODEL", "a-model-that-searches")
+    failure = Response(json.dumps({"error": {"message": "not with this setup"}}), status, media_type="application/json")
+    world.model = lambda messages: (
+        failure if searching(messages) == (step == "collect") else json.dumps({"articles": [DEAL]})
+    )
+    run = carry_out({"companies": [ACME], "since": SINCE})
+    assert [attempt for attempt in attempts(run) if attempt[0] == step] == [(step, n, "failed") for n in (1, 2, 3)]
+    assert run["status"] == "failed" and run["error"].startswith(f"{step}: ")
+    assert str(status) in run["error"] and "not with this setup" in run["error"]
 
 
 # The parameters

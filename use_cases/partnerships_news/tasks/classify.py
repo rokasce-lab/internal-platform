@@ -34,8 +34,6 @@ When the article is not about the company, reply {{"about_company": false}}."""
 
 LOST_PARTNER_CHANGE = "lost_partner_change"
 """The event type that only a company with the status lost_partner can have."""
-MAX_PROBLEM = 300
-"""In characters of JSON (checks/lengths.py)."""
 
 
 async def classify(context: StepContext) -> dict[str, Any]:
@@ -68,7 +66,7 @@ async def _judge(context: StepContext, company: Company, article: dict[str, Any]
     try:
         return await ask(messages, lambda reply: checks.verdict(reply, event_types), context.add_usage)
     except NoAnswer as error:
-        return {"outcome": "unclassified", "problem": checks.cut(str(error), MAX_PROBLEM)}
+        return {"outcome": "unclassified", "problem": str(error)}
 
 
 def _listed(event_types: dict[str, str]) -> str:

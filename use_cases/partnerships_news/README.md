@@ -39,13 +39,14 @@ Good to know:
   `lost_partner_change`, `reputation_risk` and `other`. The model is shown the list with each description, and a reply
   with any other type is not accepted. `lost_partner_change` is offered and accepted only for a company with the status
   `lost_partner`. Change the list there, and nowhere else.
-- **A reply that can't be read gets one more try**, and so does a request that is refused with an HTTP 4xx, as a
-  content filter does with a 400. The model is told what was wrong with its reply, or just asked again if it said
+- **A reply that can't be read gets one more try**, and so does a request that is refused with an HTTP 400 or 422,
+  as a content filter does. The model is told what was wrong with its reply, or just asked again if it said
   nothing. If the second try is no better, the run goes on, however few articles or companies it has: an article is
-  recorded as `unclassified`, and a company whose search it was is listed in `not_searched`. A model id that the gateway
-  doesn't know (404) shows in the same way, for every company or article of the run.
-- **A failure of the service fails the attempt**, and the platform tries the step again: 3 attempts. That is no
-  connection, a timeout, an HTTP 5xx, or a 401, 403, 408 or 429.
+  recorded as `unclassified`, and a company whose search it was is listed in `not_searched`. The reason is with
+  the article in the output of `classify`, and for a company in the server's log.
+- **Any other failure of a model call fails the attempt**, and the platform tries the step again: 3 attempts. That is
+  the service or the setup: no connection, a timeout, a wrong key (401), no credit (402), a model id that the gateway
+  doesn't know (404), an HTTP 5xx. If it lasts, the run ends as `failed` and its `error` names the cause.
 - **Nothing is judged twice.** Each article's verdict is stored as soon as it is there, and so is each company's search.
   Another attempt, also after a restart of the server, does only what is still open.
 - **An article is text from the web.** The model is told to follow nothing in it, and all that is taken from its reply
