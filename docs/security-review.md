@@ -1,0 +1,75 @@
+# Security review guide
+
+A short guide for reviewing the identity changes. The full description is in [identity.md](identity.md).
+
+## What changed
+
+| Area | Before | Now | Code |
+|---|---|---|---|
+| Sign-in | a list of passwords in the app | OpenID Connect, plus an allowlist in the app | `oidc.py`, `auth.py` |
+| Tool API's data access | borrowed the agents' service accounts | each API key has its own gateway account, or no data | `agents.py` |
+| Naming the person to the gateway | not possible | optional signed token per person, **off by default** | `delegation.py` |
+| Tracing gateway calls | no shared id | `X-Request-Id` on every gateway request | `agents.py` |
+
+## What the design trusts
+
+- **The token signing key can name any person.** Whoever holds `MCP_ASSERTION_KEY` can make a valid token for anyone the
+  gateway knows. Keep it in the secret store, use a different key per environment, and limit who can read it. At the
+  gateway, limit what this issuer may do: only this audience, only short lifetimes, and only the people it should serve.
+- **`SESSION_SECRET` can sign in as anyone on the allowlist,** admins included. In `person-assertion` mode, a forged
+  session also gets that person's rights at the gateway.
+- **The platform's process holds every credential.** Someone who can run code in the pod, or read its environment, has
+  all of the keys above and the stored traces.
+- **The sign-in provider is trusted for `sub`, `email` and `email_verified`.** The allowlist and admin rights go by
+  email.
+- **Admins see everything.** People in `ADMIN_EMAILS` can read every conversation and trace, including data they couldn't
+  query themselves. They can also edit the prompts that everyone's agents follow.
+- **The gateway decides on data access.** The tool prefix per agent is there to keep agents on topic, not to protect data.
+- **Model output is not trusted to decide access.** The model chooses which allowed tools to call and with what
+  arguments, and text in the data can influence it. The credential sets the limit on what it can reach.
+
+## Known gaps
+
+1. **Traces keep full contents, with no retention job.** Questions, prompts, tool arguments and query results stay in
+   SQLite until someone deletes the conversation. The platform doesn't encrypt the file.
+2. **Shared service keys are still the default.** Until `person-assertion` is on, everyone on the allowlist gets the same
+   data, and the gateway's log can't tell people apart.
+3. **The hosted apps data agent uses its own identity.** The gateway sees neither the person nor this platform, in either
+   mode. Leave `NEXOS_APPS_AGENT_ID` empty to turn the agent off.
+4. **Leaving takes up to 12 hours** for someone removed only at the provider. Also take them off the allowlist.
+5. **Sessions can't be revoked one by one.** Taking the person off the allowlist or changing `SESSION_SECRET` are the
+   two ways.
+6. **API keys don't expire,** and there is no rate limit in the platform for them or for people.
+7. **Conversations go by email.** A reused email address gives its new owner the old conversations.
+8. **The container runs as root,** so that it can write to `/data` (see the `Dockerfile`).
+9. **Answers can be older than rights.** What an agent once returned stays readable to the conversation's owner after
+   they lose access at the gateway.
+
+## Checked only against stand-ins
+
+The tests run against stand-ins written for them. They show what the platform sends and how it reacts, not that the real
+systems accept it.
+
+| Not yet checked | What to confirm |
+|---|---|
+| The real sign-in provider | its claims, its keys, and that it accepts the client secret with HTTP Basic |
+| The real gateway with service keys | the handshake, the tool names and prefixes, and what each account can reach |
+| The real gateway with the per-person token | everything under [What the gateway must do](identity.md#what-the-gateway-must-do) |
+| The usage log | that `X-Request-Id` reaches it unchanged |
+| The apps data agent | the call has never been tried |
+| The deployed app | the image can't be built from this repo yet |
+
+## Where to look first
+
+| Question | Code | Tests |
+|---|---|---|
+| Can a bad ID token get in? | `oidc.py`: `finish`, `_checked`, `_person` | `test_sign_in.py` |
+| Can a session be forged or outlive the allowlist? | `auth.py`: `_kept`, `current_user` | `test_sign_in.py` |
+| Can another site make a change with someone's cookie? | `auth.py`: `own_pages_only` | `test_sign_in.py` |
+| Can someone reach another person's conversation? | `main.py`: `_visible`; `chat.py`: `chat`, `_run_of` | `test_sign_in.py`, `test_chat.py` |
+| Which credential goes to the gateway? | `agents.py`: `_gateway` | `test_chat.py`, `test_delegation.py` |
+| What does the per-person token say? | `delegation.py`: `_mint` | `test_delegation.py` |
+| Can a credential leak into a trace? | `agents.py`: `_say_status` | `test_chat.py`, `test_delegation.py` |
+
+The code is in [`apps/agent-chat/src/agent_chat`](../apps/agent-chat/src/agent_chat) and the tests in
+[`apps/agent-chat/tests`](../apps/agent-chat/tests).

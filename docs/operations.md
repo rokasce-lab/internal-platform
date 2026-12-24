@@ -1,0 +1,171 @@
+# Operations
+
+Running, testing and checking the platform. Every setting is in [configuration.md](configuration.md).
+
+## Run it locally
+
+The server needs [uv](https://docs.astral.sh/uv/), which can install Python 3.14 itself.
+
+```bash
+cd apps/agent-chat
+cp .env.example .env.local     # then fill it in
+uv run --env-file .env.local agent-chat     # http://localhost:3000
+```
+
+In `.env.local`, change at least these from the example:
+
+- `SESSION_SECRET`: any long random string.
+- `DATA_DIR=./data`: the example's `/data` is for the container.
+- `OIDC_*`: a registration at a real provider, with `OIDC_REDIRECT_URL` set to a localhost address it knows. There is no
+  sign-in without a provider.
+- `OIDC_ALLOWED_EMAILS` or `OIDC_ALLOWED_DOMAIN`: otherwise nobody can sign in, and the log says so at startup.
+- `NEXOS_*` and `MCP_*`: needed to get answers, not to start the server.
+
+The pages need Node 24, pnpm 10.17.0 and access to the private UI registry:
+
+```bash
+cd apps/agent-chat-ui
+pnpm install
+pnpm dev       # http://localhost:5173, using the server on port 3000
+pnpm mock      # or without a server: only the business context page, with made-up products
+```
+
+With `pnpm dev`, sign in through port 5173: set `OIDC_REDIRECT_URL=http://localhost:5173/api/login/callback`. Without
+the pages built, the server still runs and the tool API works, but opening a page fails.
+
+## Run the tests
+
+```bash
+cd apps/agent-chat
+uv run pytest
+```
+
+They need no settings and no network beyond installing the packages. The sign-in provider, the models, the gateway and
+business-context-service are stand-ins that the tests start on localhost
+([`standins.py`](../apps/agent-chat/tests/standins.py)).
+
+`uv run` writes a `uv.lock`. Don't commit that one: the original lockfile is to be restored (see below).
+
+The pages' tests are `pnpm test` and `pnpm typecheck` in `apps/agent-chat-ui`, once `pnpm install` works.
+
+## The GitHub check
+
+[`server-tests.yml`](../.github/workflows/server-tests.yml) runs the server's tests on every pull request and every push
+to `main`. It doesn't test the pages or build the image. Until the lockfile is back, it installs the newest package
+versions that `pyproject.toml` allows, so a new release of a package can break it without a change here.
+
+## What can't be built from this repo yet
+
+This repo was rebuilt from a redacted export. These are missing, and must come from the original repo:
+
+| To restore | Without it |
+|---|---|
+| `apps/agent-chat/uv.lock` | the image can't be built; the tests run without pinned versions |
+| `apps/agent-chat-ui/pnpm-lock.yaml` | the image can't be built |
+| `apps/agent-chat-ui/.npmrc` (the private registry's config) | the pages can't be installed, tested or built |
+| The component path in `.gitlab-ci.yml`, now `PLACEHOLDER-GITLAB-PATH` | the GitLab pipeline can't publish the image |
+| `NEXOS_APPS_AGENT_ID`, removed from `.env.example` | the apps data agent stays hidden |
+
+The private registry must also be reachable from where the pages and the image are built. The README lists what was
+[reconstructed by hand](../README.md#rebuilt-from-an-export).
+
+## First run against the real systems
+
+Everything was tested against stand-ins only. Go through this in a test environment first, in this order.
+
+**Start**
+- [ ] The missing files are restored, and the image builds with its tests passing.
+- [ ] There is exactly one pod, and `/data` is persistent.
+- [ ] The log has no "Nobody can sign in" warning.
+
+**Sign-in**
+- [ ] The issuer matches the provider's discovery document exactly, including any last slash.
+- [ ] Someone on the allowlist can sign in. If not, the log has a line starting with `Sign-in` that says why.
+- [ ] The provider gives `email` and `email_verified: true`, in the ID token or at UserInfo.
+- [ ] Someone who isn't on the allowlist is refused.
+- [ ] Removing a signed-in person from the allowlist signs them out once the server has the new setting.
+
+**Models and gateway, with the default service keys**
+- [ ] A question to each domain agent gets an answer.
+- [ ] The gateway accepts the MCP handshake. The client starts with `initialize`, not the newer protocol discovery.
+- [ ] The agent span's `gatewayTools` lists the tools you expect, and only those.
+- [ ] The usage log's `request_id` is the id of a span in the trace.
+- [ ] A turn of over 15 seconds survives the proxy: the page reconnects and the answer completes.
+
+**Tool API**
+- [ ] Every name in `API_KEYS` has its own key in `API_GATEWAY_KEYS`.
+- [ ] A call with each key works, and the gateway's log shows that program's service account.
+- [ ] A long run returns `202`, and its `pollUrl` can be reached by the caller.
+
+**Other systems, if used**
+- [ ] The apps data agent answers. This call has never been tried against the real agent.
+- [ ] The business context page opens for one of the service's admins.
+
+**Naming the person to the gateway**, only after the gateway's owners agreed on the format
+([identity.md](identity.md#what-the-gateway-must-do))
+- [ ] The gateway has the public key and the key id.
+- [ ] With `MCP_GATEWAY_CREDENTIAL=person-assertion`, two people with different rights get different tools or data.
+- [ ] Someone without rights is refused, and the gateway's log shows no call with the agent's service key.
+- [ ] An agent run of over 5 minutes keeps working when its token is replaced.
+
+## Joining a trace to the gateway's usage log
+
+Every request to the gateway has an `X-Request-Id` header. Its value is the id of a span in the platform's trace.
+
+```mermaid
+flowchart LR
+  subgraph platform["Platform trace (SQLite)"]
+    turn["turns row<br/>id, owner, question"]
+    agent["agent span<br/>id = A"]
+    toolspan["gateway tool span<br/>id = B"]
+    turn --> agent --> toolspan
+  end
+  subgraph gateway["Gateway usage log"]
+    list["handshake, tool list<br/>request_id = A"]
+    toolcall["tool call<br/>request_id = B"]
+  end
+  agent ---|"X-Request-Id: A"| list
+  toolspan ---|"X-Request-Id: B"| toolcall
+```
+
+- A **tool call** carries its own span's id.
+- **Everything else** on the connection (handshake, tool list, closing) carries the agent span's id.
+
+From a usage-log row to the question behind it:
+
+```bash
+python -m sqlite3 /data/agent-chat.sqlite "
+  SELECT t.owner, t.source, t.question, s.name, s.status, datetime(s.started_at / 1000, 'unixepoch')
+  FROM spans s JOIN turns t ON t.id = s.turn_id
+  WHERE s.id = '<request_id>'"
+```
+
+From a conversation to its gateway calls:
+
+```bash
+python -m sqlite3 /data/agent-chat.sqlite "
+  SELECT s.id AS request_id, s.kind, s.name, s.status
+  FROM spans s JOIN turns t ON t.id = s.turn_id
+  WHERE t.conversation_id = '<conversation id>' AND json_extract(s.attrs, '$.requestId') IS NOT NULL
+  ORDER BY s.started_at"
+```
+
+The conversation id is the last part of the `/c/<id>` or `/debug/<id>` address.
+
+Tool lists and tool calls also carry W3C trace context: `traceparent` in the MCP request's `_meta`. Its trace id is the
+turn's id without dashes, and its parent id is the first 16 hex digits of the span's id. The span's attributes have both
+values, as `requestId` and `traceparent`.
+
+It isn't confirmed that the gateway writes the header to its usage log unchanged. The tests check only what this server
+sends.
+
+## Everyday tasks
+
+| Task | How |
+|---|---|
+| See why a turn failed | `/debug`, then the conversation. Admins see everyone's. |
+| Delete someone's data | Delete their conversations, which also deletes the traces. There is no bulk delete. |
+| Sign everyone out | Change `SESSION_SECRET` and restart. |
+| Add a program to the tool API | Give it a gateway service account, then add its name to both `API_KEYS` and `API_GATEWAY_KEYS`. |
+| Add a domain agent | Add an entry to `DOMAIN_AGENTS` in `definitions.py`, with its key and prefix variables. The chat page's welcome text (`Chat.tsx`) names the domains too. |
+| Back up the data | Use SQLite's own backup, not a copy of the file: recent writes may be in the `-wal` file beside it. |

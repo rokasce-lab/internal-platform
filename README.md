@@ -11,6 +11,16 @@ Decisions behind the PoC are in the AI adoption repo, agentic stream decision lo
 
 Backend services are Python; only the pages are TypeScript.
 
+## Documentation
+
+| Page | What it answers |
+|---|---|
+| [Architecture](docs/architecture.md) | what the parts are, how a question becomes an answer, what is stored |
+| [Identity](docs/identity.md) | who may sign in and ask, and who the gateway sees |
+| [Configuration](docs/configuration.md) | every setting, the signing key, registering at a sign-in provider |
+| [Operations](docs/operations.md) | running, testing, the first run against real systems, joining traces to the gateway's log |
+| [Security review](docs/security-review.md) | what changed, what is trusted, known gaps |
+
 ## Rebuilt from an export
 
 This repo was rebuilt from a redacted source export, not cloned from the original. The export replaced some values with
@@ -69,20 +79,14 @@ Models: nexos.ai, one model for every agent.
 | `tracer.py`, `db.py` | traces and conversations in SQLite |
 | `business_context.py` | the pass-through to business-context-service |
 
-- **Auth:** sign-in at an OpenID Connect provider, which is only configuration (`OIDC_*` in [`.env.example`](apps/agent-chat/.env.example)); then a signed session cookie for 12 hours with the person's verified email and the provider's id for them (`sub`). Only people on `OIDC_ALLOWED_EMAILS` or of `OIDC_ALLOWED_DOMAIN` may sign in, and nobody when neither is set: allow only those who may see what the agents can read. This is checked at every request, so someone taken out of these settings is signed out at their next one. Someone removed only at the provider keeps their session until it ends, up to 12 hours. By default agents reach the MCP gateway with service accounts (their own for people, the calling program's for the tool API), so the gateway audit sees only them; the app's trace is the record of who asked.
-- **Asking as yourself** (`MCP_GATEWAY_CREDENTIAL=person-assertion`, off by default until the gateway supports it): for a signed-in person, agents send the gateway a JWT that names them instead of the service account key, so the gateway can apply that person's rights.
-  - *Claims:* `iss` (this platform's client id), `sub` (the sign-in provider's id for the person), `email`, `aud` (the gateway), `iat`, `exp` (5 minutes after `iat`), `jti`, `act` (`client_id`: this platform; `sub`: the agent's id) and `run_id` (the turn's id). Signed with ES256, with a `kid`. **This format, the list of claims included, must be agreed with the gateway's owners and may change**; it is all in `delegation.py`.
-  - *Use:* an assertion serves all of one agent run's requests until it has under a minute left, then a new one is made. Each agent run opens its own gateway session and reads its own tool list, so neither is ever shared between people.
-  - *Refusal:* on a 403 the agent reports that the person has no access. On a 401 it reports that the gateway did not accept the platform's credential, which is a fault of the platform and not of the person's rights. It never falls back to the service account key.
-  - *Not covered:* turns from the tool API have no person and use the calling program's service account key (an agent span's `gatewayCredential` says which was used), and the nexos.ai agent reaches the gateway under its own identity.
-- **Tracing:** every turn is stored as a span tree (orchestrator, agents, model calls with tokens and latency, MCP tool calls with arguments and results, external agent calls). Step cards show in the chat; `/debug` shows the waterfall and full payloads. People see their own traces, `ADMIN_EMAILS` see all. Only its owner can ask in a conversation, as the answers come with the rights of who asks.
-- **Joining traces to the gateway's usage log:** every request to the MCP gateway carries `X-Request-Id`, the id of the span it is made for: a tool call's own span, or the agent's span for the rest of the connection (handshake, tool list). So a usage-log row's `request_id` is a span's `id`. Tool calls and tool lists also carry W3C trace context (`traceparent` in the MCP request's `_meta`): the trace id is the turn's id without dashes, the parent id the first 16 hex digits of the span's. Both are in the span's attributes (`requestId`, `traceparent`).
-- **Tool API:** `POST /api/agent` with `Authorization: Bearer <key from API_KEYS>` and `{ "message": "...", "conversationId": "optional" }` waits up to 10 s. If the run is done it returns `200 { status: "done", answer, runId, conversationId, traceUrl }` (or `status: "error"` with `error`). Otherwise it returns `202 { status: "running", pollUrl, ... }`: `GET` the `pollUrl` with the same key every few seconds until the status changes. This is because a proxy in the vibe environment cuts every request at ~15 s.
-- **Tool API callers' data access:** each name in `API_KEYS` needs its own gateway service account, whose key is under the same name in `API_GATEWAY_KEYS` (`evals:mcpk_...`). Every domain agent uses it in that program's turns, so the gateway decides what the program may see and its audit shows which program asked. For a name without one, a run that needs an agent ends with `status: "error"` and says that the API key has no data access configured; the agents' own keys (`MCP_KEY_*`) are never used instead. The nexos.ai agent is not offered in tool API turns: it reaches the gateway under its own nexos identity and can't carry the program's.
-  - *Agents without access:* when the gateway offers none of an agent's tools, to a program or to a person's turn, that agent is not run. The orchestrator is told there is no access to it and can still use the others.
+- **Sign-in:** at an OpenID Connect provider, for people on an allowlist in this app; with no allowlist set, nobody can sign in. Sessions last 12 hours. See [identity](docs/identity.md#signing-in).
+- **Data access:** the agents reach the MCP gateway with service accounts by default. Naming the person to the gateway instead is optional and off by default. See [gateway credentials](docs/identity.md#gateway-credentials).
+- **Tool API:** programs ask with `POST /api/agent` and an API key. See [entry points](docs/architecture.md#entry-points).
+  - *Data access:* each name in `API_KEYS` needs its own gateway service account, whose key is under the same name in `API_GATEWAY_KEYS`. Without one, a run that needs an agent ends with an error.
   - *Migrating:* `API_KEYS` keeps its format, but its keys used to borrow the agents' accounts. Before deploying, create a gateway service account for each program with the tools it needs, and set `API_GATEWAY_KEYS`. Programs also lose the nexos.ai apps-data agent.
-- **Long turns:** for the same reason, chat turns run on the server, apart from the request (`runs.py`). The browser reconnects to `GET /api/chat/<id>/stream` when a request is cut, and gets a replay plus live output. Stop calls `POST /api/chat/<id>/stop`. Runs are kept in memory, which needs the app to stay at one pod; a restart fails the running turns.
-- **Prompts:** admins (`ADMIN_EMAILS`) edit every agent's prompt at `/admin/prompts`. Each save is a new version; a turn uses the versions current when it starts, and its trace records them. The defaults are in `definitions.py`; a changed default reaches only prompts with no saved version, so an edited prompt (or one reset to an earlier default) keeps its text until an admin edits it or resets it again.
+- **Traces:** every turn is stored with its full contents and shown at `/debug`: people see their own, `ADMIN_EMAILS` see all. Only its owner can ask in a conversation. They [join to the gateway's usage log](docs/operations.md#joining-a-trace-to-the-gateways-usage-log) by request id.
+- **Prompts:** admins edit them at `/admin/prompts`, with versions. See [prompt versions](docs/architecture.md#prompt-versions).
+- **One pod only:** running turns are kept in memory. See [limits](docs/architecture.md#limits-of-the-current-deployment).
 
 ### Run locally
 
