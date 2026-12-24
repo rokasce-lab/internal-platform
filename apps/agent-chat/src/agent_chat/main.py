@@ -165,8 +165,14 @@ async def _admin(user: auth.SignedIn) -> auth.User:
 Admin = Annotated[auth.User, Depends(_admin)]
 
 
-@app.get("/api/agents")
-async def list_agents(user: Admin) -> list[dict[str, Any]]:
+async def _inventory_reader(user: auth.SignedIn) -> None:
+    """Admins, and those who may read this and nothing else of the admins'."""
+    if not user.is_admin and user.email not in settings.inventory_readers():
+        raise HTTPException(404, "Not found.")
+
+
+@app.get("/api/agents", dependencies=[Depends(_inventory_reader)])
+async def list_agents() -> list[dict[str, Any]]:
     return inventory.listing()
 
 

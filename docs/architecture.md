@@ -80,8 +80,8 @@ conversation belongs to the API key and not to a person.
 page of business-context-service. For the last one the server passes `/business-context/api/v1/...` on to that service
 and says who is asking; the service decides what they may do.
 
-**The list of agents.** `GET /api/agents` answers admins with every loaded agent, as JSON: see
-[the inventory](agents.md#the-inventory).
+**The list of agents.** `GET /api/agents` answers admins and `INVENTORY_READERS` with the orchestrator and every
+loaded agent, as JSON: see [the inventory](agents.md#the-inventory).
 
 ## One chat turn
 

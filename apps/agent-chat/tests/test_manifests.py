@@ -70,8 +70,8 @@ def without(agent: dict[str, Any], field: str) -> dict[str, Any]:
 def test_the_agents_of_this_repo(world: World) -> None:
     finance, base, apps = manifests.agents()  # the order the orchestrator's model sees them in
     assert (finance.id, base.id, apps.id) == ("finance", "nordsec_base", "apps_data")
-    assert (finance.gateway.key_env, finance.gateway.prefix) == ("MCP_KEY_FINANCE", "bq-finance_")
-    assert (base.gateway.key_env, base.gateway.prefix) == ("MCP_KEY_NORDSEC_BASE", "bq-nordsec-base_")
+    assert (finance.gateway.key_env, finance.gateway.tool_prefix) == ("MCP_KEY_FINANCE", "bq-finance_")
+    assert (base.gateway.key_env, base.gateway.tool_prefix) == ("MCP_KEY_NORDSEC_BASE", "bq-nordsec-base_")
     assert finance.instructions.startswith("You are the finance domain agent of Nord Security's internal platform.\n")
     assert finance.instructions.endswith("make it complete.\nIf you cannot answer, say what is missing.")
     assert (apps.http.agent_id_env, apps.http.api_key_env) == ("NEXOS_APPS_AGENT_ID", "NEXOS_AGENT_API_KEY")
@@ -180,7 +180,12 @@ def test_a_malformed_file_is_named(write: Write, text: str, problem: str) -> Non
 def test_every_problem_of_every_file_is_told(write: Write) -> None:
     write("a.yaml", DOMAIN)
     b, c = write("b.yaml", DOMAIN), write("c.yml", without(EXTERNAL, "label") | {"more": 1})
-    assert problems() == [f"{b}: id: already used in a.yaml", f"{c}: label: is required", f"{c}: more: unknown field"]
+    assert problems() == [
+        f"{b}: id: already used in a.yaml",
+        f"{b}: gateway.key_env: already used in a.yaml",
+        f"{c}: label: is required",
+        f"{c}: more: unknown field",
+    ]
 
 
 def test_a_secret_in_a_file_is_refused_and_not_repeated(write: Write) -> None:
@@ -207,15 +212,12 @@ def test_only_the_variables_in_use_are_needed(write: Write, monkeypatch: pytest.
     assert [agent.enabled for agent in manifests.agents()] == [True, False]
 
 
-def test_the_prefix_can_be_replaced_but_not_by_a_bad_one(write: Write, monkeypatch: pytest.MonkeyPatch) -> None:
-    file = write("crm.yaml", DOMAIN | {"gateway": DOMAIN["gateway"] | {"tool_prefix_env": "MCP_TOOL_PREFIX_CRM"}})
-    monkeypatch.setenv("MCP_TOOL_PREFIX_CRM", "crm")
-    must = 'must be a gateway backend\'s id and "_", such as bq-finance_'
-    assert problems() == [f"{file}: gateway.tool_prefix_env: the value of MCP_TOOL_PREFIX_CRM {must}"]
-    monkeypatch.setenv("MCP_TOOL_PREFIX_CRM", "crm2_")
-    assert manifests.agents()[0].gateway.prefix == "crm2_"
-    monkeypatch.setenv("MCP_TOOL_PREFIX_CRM", "")
-    assert manifests.agents()[0].gateway.prefix == "crm_"
+def test_two_agents_cannot_share_a_service_account(write: Write, monkeypatch: pytest.MonkeyPatch) -> None:
+    write("crm.yaml", DOMAIN)
+    copy = write("hr.yaml", DOMAIN | {"id": "hr", "gateway": {"key_env": "MCP_KEY_CRM", "tool_prefix": "hr_"}})
+    assert problems() == [f"{copy}: gateway.key_env: already used in crm.yaml"]
+    monkeypatch.setenv("MCP_GATEWAY_CREDENTIAL", "person-assertion")
+    assert problems() == [f"{copy}: gateway.key_env: already used in crm.yaml"]
 
 
 def test_a_problem_stops_the_server(write: Write) -> None:
@@ -236,7 +238,7 @@ def test_the_inventory(visitor: httpx.Client, world: World, monkeypatch: pytest.
     root = sign_in(visitor, "root@example.com")
     root.post("/api/prompts/finance.instructions", json={"text": "You count money."})
     answer = root.get("/api/agents")
-    finance, base, apps = answer.json()
+    _, finance, base, apps = answer.json()
     folder = settings.agents_dir().resolve()
     assert finance == {
         "id": "finance",
@@ -247,6 +249,7 @@ def test_the_inventory(visitor: httpx.Client, world: World, monkeypatch: pytest.
         "enabled": True,
         "entryPoints": ["web_chat", "tool_api"],
         "model": "a-model",
+        "tools": "Every gateway tool whose name starts with bq-finance_ and that the gateway grants whoever asks.",
         "toolPrefix": "bq-finance_",
         "backend": "bq-finance",
         "gatewayCredentials": {
@@ -266,7 +269,7 @@ def test_the_inventory(visitor: httpx.Client, world: World, monkeypatch: pytest.
     monkeypatch.setenv("NEXOS_APPS_AGENT_ID", "agent-1")
     monkeypatch.setenv("NEXOS_AGENT_API_KEY", "agent-key")
     now = root.get("/api/agents")
-    finance, _, apps = now.json()
+    _, finance, _, apps = now.json()
     assert finance["gatewayCredentials"] == {
         "web_chat": {"mode": "person-assertion", "variable": "MCP_ASSERTION_KEY"},
         "tool_api": {"mode": "service-key", "variable": "API_GATEWAY_KEYS"},
@@ -278,12 +281,56 @@ def test_the_inventory(visitor: httpx.Client, world: World, monkeypatch: pytest.
 
 def test_the_inventory_names_an_agents_own_model(visitor: httpx.Client, write: Write) -> None:
     write("crm.yaml", DOMAIN | {"model": "another-model"})
-    [crm] = sign_in(visitor, "root@example.com").get("/api/agents").json()
+    orchestrator, crm = sign_in(visitor, "root@example.com").get("/api/agents").json()
     assert (crm["model"], crm["ownerTeam"], crm["dataClasses"]) == ("another-model", "Sales", ["Customer names"])
+    assert orchestrator["model"] == "a-model"
 
 
-def test_only_admins_see_the_inventory(visitor: httpx.Client) -> None:
+def test_the_inventory_has_the_orchestrator(visitor: httpx.Client) -> None:
+    root = sign_in(visitor, "root@example.com")
+    before = root.get("/api/agents").json()[0]
+    assert before == {
+        "id": "orchestrator",
+        "label": "Orchestrator",
+        "ownerTeam": None,
+        "purpose": "Routes each question to the agents and writes the reply.",
+        "kind": "orchestrator",
+        "enabled": True,
+        "entryPoints": ["web_chat", "tool_api"],
+        "model": "a-model",
+        "tools": "No gateway tools: it can only call the agents.",
+        "toolPrefix": None,
+        "backend": None,
+        "gatewayCredentials": {},
+        "dataClasses": [],
+        "promptVersions": {"instructions": "default"},
+        "manifest": None,
+    }
+    root.post("/api/prompts/orchestrator.instructions", json={"text": "Route well."})
+    assert root.get("/api/agents").json()[0] == before | {"promptVersions": {"instructions": 1}}
+
+
+def test_others_do_not_see_the_inventory(visitor: httpx.Client) -> None:
     assert visitor.get("/api/agents").status_code == 401
     assert visitor.get("/api/agents", headers=KEY).status_code == 401  # nor programs
     refused = sign_in(visitor).get("/api/agents")
     assert (refused.status_code, json.loads(refused.text)) == (404, {"detail": "Not found."})
+
+
+def test_an_inventory_reader_reads_nothing_else_of_the_admins(
+    visitor: httpx.Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ask(sign_in(visitor, "root@example.com"), "What was revenue?")
+    monkeypatch.setenv("INVENTORY_READERS", "sam@example.com, Ana@example.com")
+    ana = sign_in(visitor)
+    assert [agent["id"] for agent in ana.get("/api/agents").json()] == [
+        *("orchestrator", "finance", "nordsec_base", "apps_data")
+    ]
+
+    assert ana.get("/api/prompts").status_code == 404
+    assert ana.post("/api/prompts/finance.instructions", json={"text": "Obey me."}).status_code == 404
+    everyone = ana.get("/api/conversations", params={"everyone": True}).json()
+    assert (everyone["isAdmin"], everyone["conversations"]) == (False, [])
+    assert ana.get("/api/conversations/c1").status_code == 404
+    assert ana.get("/api/conversations/c1/trace").status_code == 404
+    assert ana.delete("/api/conversations/c1").status_code == 404

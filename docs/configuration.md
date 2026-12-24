@@ -19,6 +19,7 @@ runs, copy [`.env.example`](../apps/agent-chat/.env.example) to `.env.local`.
 |---|---|---|---|---|
 | `SESSION_SECRET` | signs the session and sign-in cookies | required | **yes** | output of `openssl rand -base64 32` |
 | `ADMIN_EMAILS` | people who see every conversation and trace, and edit prompts. They must be allowed to sign in too | none | no | `ana@example.com,bo@example.com` |
+| `INVENTORY_READERS` | people who may also read the [list of agents](agents.md#the-inventory), without any other admin right. They must be allowed to sign in too | none: admins only | no | `sam@example.com` |
 | `API_KEYS` | the tool API's keys, `name:key` | none: the tool API refuses everyone | **yes** | `evals:<long random string>` |
 | `API_GATEWAY_KEYS` | the gateway key of each program, by its name in `API_KEYS` | none: programs get no data | **yes** | `evals:mcpk_...` |
 | `APP_URL` | the app's public address, used in the tool API's `traceUrl` and `pollUrl` | `https://internal-platform.internal.example` | no | `http://localhost:3000` |
@@ -74,12 +75,10 @@ The server must be able to reach the provider. Each request to it has 3 seconds 
 | `MCP_GATEWAY_URL` | the gateway's MCP endpoint | `https://mcp.internal.example/mcp` | no | `https://mcp.internal.example/mcp` |
 | `MCP_KEY_FINANCE` | the finance agent's service account key | none: the server doesn't start | **yes** | `mcpk_...` |
 | `MCP_KEY_NORDSEC_BASE` | the Nordsec base data agent's service account key | none: the server doesn't start | **yes** | `mcpk_...` |
-| `MCP_TOOL_PREFIX_FINANCE` | the finance agent gets only tools whose names start with this | `bq-finance_` | no | `bq-finance_` |
-| `MCP_TOOL_PREFIX_NORDSEC_BASE` | the same for the Nordsec base data agent | `bq-nordsec-base_` | no | `bq-nordsec-base_` |
 | `MCP_GATEWAY_CREDENTIAL` | what the gateway gets in a person's turn: `service-key` or `person-assertion` | `service-key` | no | `person-assertion` |
 
-The names of the `MCP_KEY_*` and `MCP_TOOL_PREFIX_*` variables come from the [agents' files](agents.md#the-fields), and
-so do the default prefixes. A prefix must end with `_`.
+The names of the `MCP_KEY_*` variables come from the [agents' files](agents.md#the-fields), and so do the tool prefixes.
+The `MCP_TOOL_PREFIX_*` variables are gone: see [migrating](agents.md#migrating-from-mcp_tool_prefix_).
 
 The `MCP_KEY_*` keys are for people's turns in `service-key` mode; in `person-assertion` mode the server starts without
 them. Programs use `API_GATEWAY_KEYS` in both modes. With any other value of `MCP_GATEWAY_CREDENTIAL` the server doesn't

@@ -10,7 +10,6 @@ data_classes:
 gateway:
   key_env: MCP_KEY_NORDSEC_BASE
   tool_prefix: bq-nordsec-base_
-  tool_prefix_env: MCP_TOOL_PREFIX_NORDSEC_BASE
 routing_description: >-
   Answers general company data questions (products, users, subscriptions, marketing and other
   nordsec-base metrics) from BigQuery and Looker.

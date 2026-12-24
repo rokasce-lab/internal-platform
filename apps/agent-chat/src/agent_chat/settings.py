@@ -64,6 +64,11 @@ def sign_in_emails() -> set[str]:
     return {email.lower() for email in names("OIDC_ALLOWED_EMAILS")}
 
 
+def inventory_readers() -> set[str]:
+    """The people who may read the inventory of agents (inventory.py) without being admins."""
+    return {email.lower() for email in names("INVENTORY_READERS")}
+
+
 def names_the_person() -> bool:
     """Whether the MCP gateway is told who asked (delegation.py) instead of getting the agent's service account key."""
     match optional("MCP_GATEWAY_CREDENTIAL", "service-key"):

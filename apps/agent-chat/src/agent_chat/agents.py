@@ -138,7 +138,7 @@ async def _gateway(agent: DomainAgent, asker: Asker, tracer: Tracer, agent_span:
     else:
         headers["Authorization"] = f"Bearer {_gateway_key(asker, agent)}"
     url = settings.optional("MCP_GATEWAY_URL", "https://mcp.internal.example/mcp")
-    prefix = agent.gateway.prefix
+    prefix = agent.gateway.tool_prefix
     http = create_mcp_http_client(headers=headers, auth=assertion)
     http.event_hooks = {"request": [_name_the_call], "response": [_say_status(agent, person)]}
     meta = _trace_context(tracer, agent_span)

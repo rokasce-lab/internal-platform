@@ -15,9 +15,10 @@ and [agents.md](agents.md).
 
 ## The list of agents
 
-`GET /api/agents`, for admins, lists every agent the running server has loaded: its owner team, purpose, model, tool
-prefix and backend, data classes, entry points, the credential the gateway gets, and whether an admin's prompt is used
-instead of the file's. It has no secrets. The fields, and what the list can't tell, are in
+`GET /api/agents` lists the orchestrator and every agent the running server has loaded: its owner team, purpose, model,
+tools (by prefix and backend), data classes, entry points, the credential the gateway gets, and whether an admin's prompt
+is used instead of the file's. It has no secrets. Admins can read it, and so can the people in `INVENTORY_READERS`, who
+get no other admin right: put reviewers there. The fields, and what the list can't tell, are in
 [agents.md](agents.md#the-inventory).
 
 ## What the design trusts
@@ -83,7 +84,7 @@ systems accept it.
 | Which credential goes to the gateway? | `agents.py`: `_gateway` | `test_chat.py`, `test_delegation.py` |
 | What does the per-person token say? | `delegation.py`: `_mint` | `test_delegation.py` |
 | Can a bad or unreviewed agent be loaded? | `manifests.py`: `_load`, `_read` | `test_manifests.py` |
-| Who sees the list of agents, and does it hide secrets? | `main.py`: `_admin`; `inventory.py` | `test_manifests.py` |
+| Who sees the list of agents, and does it hide secrets? | `main.py`: `_inventory_reader`; `inventory.py` | `test_manifests.py` |
 | Can a credential leak into a trace? | `agents.py`: `_say_status` | `test_chat.py`, `test_delegation.py` |
 
 The code is in [`apps/agent-chat/src/agent_chat`](../apps/agent-chat/src/agent_chat) and the tests in

@@ -11,7 +11,6 @@ data_classes:
 gateway:
   key_env: MCP_KEY_FINANCE
   tool_prefix: bq-finance_
-  tool_prefix_env: MCP_TOOL_PREFIX_FINANCE
 routing_description: >-
   Answers questions about finance data (revenue, costs, bookings, billing and other
   finance-data-platform metrics) from BigQuery.

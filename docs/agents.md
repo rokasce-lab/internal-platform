@@ -2,7 +2,7 @@
 
 Every agent that the orchestrator can call is defined in one YAML file in [`agents/`](../agents), at the top of this
 repo. Adding or changing an agent is a pull request on those files, so it is reviewed like code. The orchestrator itself
-is not one of them: it is part of the platform.
+has no file: it is part of the platform. The [inventory](#the-inventory) lists it too.
 
 ```mermaid
 flowchart LR
@@ -11,7 +11,7 @@ flowchart LR
   check -->|no| stop["The server doesn't start.<br/>The log names each file and field"]
   check -->|yes| loaded["Loaded agents"]
   loaded --> turn["Each turn: the agents of its entry point"]
-  loaded --> list["GET /api/agents: the inventory, for admins"]
+  loaded --> list["GET /api/agents: the inventory, for admins<br/>and INVENTORY_READERS"]
   edits[("Prompt versions<br/>edited by admins")] -->|used instead of a file's text| turn
   edits -->|current version| list
 ```
@@ -33,9 +33,8 @@ flowchart LR
 | `data_classes` | what kinds of data it can return, in free text | both |
 | `instructions` | its prompt. The default: admins can edit it | domain |
 | `model` | optional: a model id to use instead of `NEXOS_MODEL_ID` | domain |
-| `gateway.key_env` | the variable with its service account key, `MCP_KEY_...` | domain |
+| `gateway.key_env` | the variable with its service account key, `MCP_KEY_...`. Each agent has its own | domain |
 | `gateway.tool_prefix` | it gets only the gateway tools whose names start with this: a backend's id and `_` | domain |
-| `gateway.tool_prefix_env` | optional: a variable, `MCP_TOOL_PREFIX_...`, that replaces `tool_prefix` where it is set | domain |
 | `http.agent_id_env` | the variable with its id in nexos.ai. The agent is off while that is empty | external |
 | `http.api_key_env` | the variable with the key to call it with | external |
 
@@ -54,12 +53,14 @@ The agents can't be loaded:
 /app/agents/crm.yaml: gateway.key_env: the environment variable MCP_KEY_CRM is not set
 /app/agents/hr.yaml: tools: unknown field
 /app/agents/finance2.yaml: id: already used in finance.yaml
+/app/agents/sales.yaml: gateway.key_env: already used in finance.yaml
 ```
 
 - A folder without any agent file, a file that isn't valid YAML, or a field written twice.
 - A missing, unknown or malformed field.
 - An `id` that another file has.
-- A tool prefix that isn't a backend's id and `_`, in the file or in its variable.
+- A `gateway.key_env` that another file has: two agents never share a service account.
+- A tool prefix that isn't a backend's id and `_`.
 - A variable that isn't set: `gateway.key_env` for an agent with `web_chat`, unless `MCP_GATEWAY_CREDENTIAL` is
   `person-assertion`, which doesn't use it; and `http.api_key_env` for an external agent that is on.
 
@@ -76,18 +77,21 @@ So the file alone doesn't say what an agent is told. The inventory says whether 
 
 ## The inventory
 
-`GET /api/agents` lists every loaded agent as JSON. It is for admins (`ADMIN_EMAILS`), signed in: anyone else gets `404`,
-and someone not signed in `401`. There is no page for it; open the address in the browser after signing in.
+`GET /api/agents` lists the orchestrator and every loaded agent as JSON. It is for admins (`ADMIN_EMAILS`) and for the
+people in `INVENTORY_READERS`, such as Security, signed in: anyone else gets `404`, and someone not signed in `401`.
+`INVENTORY_READERS` gives no other right: those people can't see or edit prompts, or read other people's conversations
+and traces. There is no page for it; open the address in the browser after signing in.
 
 | Field | Meaning |
 |---|---|
-| `id`, `label`, `kind`, `ownerTeam`, `purpose`, `entryPoints`, `dataClasses` | as in the file |
+| `id`, `label`, `kind`, `ownerTeam`, `purpose`, `entryPoints`, `dataClasses` | as in the file. The orchestrator has the kind `orchestrator`, no owner team (`null`) and no data classes of its own |
 | `enabled` | `false` for an external agent without an id: it is offered to nobody |
 | `model` | the model in effect. `null` for an external agent, whose model isn't known here |
-| `toolPrefix`, `backend` | the prefix in effect, and the gateway backend it stands for. `null` for an external agent |
-| `gatewayCredentials` | for each entry point, what the gateway gets (`mode`) and the variable it comes from (`variable`) |
+| `tools` | in words, which tools it has. For a domain agent: every gateway tool under its prefix that the gateway grants whoever asks |
+| `toolPrefix`, `backend` | the prefix, and the gateway backend it stands for. `null` for an external agent and the orchestrator |
+| `gatewayCredentials` | for each entry point, what the gateway gets (`mode`) and the variable it comes from (`variable`). Empty for the orchestrator, which never calls the gateway |
 | `promptVersions` | the saved version of `instructions` and `description` in effect, or `default` for the file's text |
-| `manifest` | the path of its file on the server |
+| `manifest` | the path of its file on the server. `null` for the orchestrator |
 
 The modes are `service-key`, `person-assertion` and, for an external agent, `own-identity`: see
 [who the gateway sees](identity.md#who-the-gateway-sees). The list has names of variables, never values.
@@ -98,11 +102,18 @@ What it doesn't say:
   them, as `gatewayTools`.
 - **That the owners agree.** `owner_team` and `data_classes` are what the file says; nothing checks them.
 
+## Migrating from `MCP_TOOL_PREFIX_*`
+
+`MCP_TOOL_PREFIX_FINANCE` and `MCP_TOOL_PREFIX_NORDSEC_BASE` are gone, and the server ignores them. The reviewed file
+alone decides an agent's prefix. **Before deploying, an environment that set another prefix must move it into
+`gateway.tool_prefix` in the agent's file;** otherwise the agent gets the tools of the file's prefix. Then delete the
+variables.
+
 ## Add an agent
 
 1. Have a gateway backend and, for people's turns with service keys, a service account that can read only what the agent
    needs.
-2. Copy `agents/finance.yaml` to a new file and fill it in. Use new variable names.
+2. Copy `agents/finance.yaml` to a new file and fill it in. Use a new `MCP_KEY_...` name.
 3. Set the agent's variables in every environment **before** deploying: without them the server doesn't start.
 4. Add them to [`.env.example`](../apps/agent-chat/.env.example) and to
    [configuration.md](configuration.md#mcp-gateway).

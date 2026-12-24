@@ -73,7 +73,7 @@ Models: nexos.ai, one model for every agent, unless its file names another.
 | `chat.py` | asking a question: the page's stream and the tool API |
 | `runs.py` | chat turns that go on when the request is cut |
 | `manifests.py` | loads and checks the agents' files in [`agents/`](agents): default prompts, gateway accounts, allowed tools |
-| `inventory.py` | the list of every agent, for admins at `/api/agents` |
+| `inventory.py` | the list of every agent, for admins and `INVENTORY_READERS` at `/api/agents` |
 | `definitions.py` | the orchestrator's default prompt |
 | `prompts.py` | the prompts as admins edited them at `/admin/prompts`, with versions |
 | `agents.py` | one turn: the orchestrator calling the domain agents and the external one |
@@ -90,6 +90,7 @@ Models: nexos.ai, one model for every agent, unless its file names another.
   - *Migrating:* `API_KEYS` keeps its format, but its keys used to borrow the agents' accounts. Before deploying, create a gateway service account for each program with the tools it needs, and set `API_GATEWAY_KEYS`. Programs also lose the nexos.ai apps-data agent.
 - **Traces:** every turn is stored with its full contents and shown at `/debug`: people see their own, `ADMIN_EMAILS` see all. Only its owner can ask in a conversation. They [join to the gateway's usage log](docs/operations.md#joining-a-trace-to-the-gateways-usage-log) by request id.
 - **Agents:** one reviewed file each in [`agents/`](agents). A mistake in one, or a missing key, stops the server at startup. See [agents](docs/agents.md).
+  - *Migrating:* the `MCP_TOOL_PREFIX_*` variables are gone. If an environment set another prefix, [move it into the agent's file](docs/agents.md#migrating-from-mcp_tool_prefix_) before deploying.
 - **Prompts:** admins edit them at `/admin/prompts`, with versions. See [prompt versions](docs/architecture.md#prompt-versions).
 - **One pod only:** running turns are kept in memory. See [limits](docs/architecture.md#limits-of-the-current-deployment).
 

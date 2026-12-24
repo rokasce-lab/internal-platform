@@ -78,8 +78,10 @@ Everything was tested against stand-ins only. Go through this in a test environm
 - [ ] The missing files are restored, and the image builds with its tests passing.
 - [ ] There is exactly one pod, and `/data` is persistent.
 - [ ] The log has no "Nobody can sign in" warning.
+- [ ] Any tool prefix that was set by variable is in the agent's file: see
+      [migrating](agents.md#migrating-from-mcp_tool_prefix_).
 - [ ] Every agent's key is set. Otherwise the server stops with "The agents can't be loaded" and the reasons.
-- [ ] `/api/agents`, opened by an admin, lists the agents you expect, with their real owner teams.
+- [ ] `/api/agents`, opened by an admin or one of `INVENTORY_READERS`, lists the agents you expect, with their real owner teams.
 
 **Sign-in**
 - [ ] The issuer matches the provider's discovery document exactly, including any last slash.
@@ -171,6 +173,6 @@ sends.
 | Sign everyone out | Change `SESSION_SECRET` and restart. |
 | Add a program to the tool API | Give it a gateway service account, then add its name to both `API_KEYS` and `API_GATEWAY_KEYS`. |
 | Add or change an agent | Edit its file in `agents/`, and set its variables before deploying: see [agents.md](agents.md#add-an-agent). |
-| List every agent, with its owner, tools and model | `GET /api/agents` as an admin: see [the inventory](agents.md#the-inventory). |
+| List every agent, with its owner, tools and model | `GET /api/agents` as an admin or one of `INVENTORY_READERS`: see [the inventory](agents.md#the-inventory). |
 | The server doesn't start: "The agents can't be loaded" | The log names each file and field: see [what is checked](agents.md#what-is-checked-at-startup). |
 | Back up the data | Use SQLite's own backup, not a copy of the file: recent writes may be in the `-wal` file beside it. |

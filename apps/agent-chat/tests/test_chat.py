@@ -577,10 +577,8 @@ def test_the_nexos_hosted_agent_is_not_for_programs(visitor: httpx.Client, world
 
 
 @pytest.mark.parametrize("asker", ["person", "program"])
-def test_an_agent_without_gateway_tools_is_not_run(
-    ana: httpx.Client, world: World, monkeypatch: Any, asker: str
-) -> None:
-    monkeypatch.setenv("MCP_TOOL_PREFIX_FINANCE", "not-granted_")
+def test_an_agent_without_gateway_tools_is_not_run(ana: httpx.Client, world: World, asker: str) -> None:
+    world.hidden_tools = {"": {"bq-finance_run_query"}}  # from the service accounts, which name nobody
     both_agents(world)
     if asker == "person":
         assert ask(ana, "Everything?")[-1]["type"] == "finish"

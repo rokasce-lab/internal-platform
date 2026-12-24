@@ -42,16 +42,17 @@ def _unique(values: list[Any]) -> list[Any]:
     return values
 
 
-PREFIX = r"[A-Za-z0-9][A-Za-z0-9._-]*_"  # the last character ends the backend's id: bq-finance_, not bq-finance2_
-BAD_PREFIX = 'must be a gateway backend\'s id and "_", such as bq-finance_'
-
 Text = Annotated[str, Field(min_length=1)]
 Id = Annotated[
     str,
     _matches(r"[a-z][a-z0-9_]{0,63}", "must be lower-case letters, digits and _, starting with a letter"),
     AfterValidator(_not_reserved),
 ]
-Prefix = Annotated[str, _matches(PREFIX, BAD_PREFIX)]
+Prefix = Annotated[
+    str,
+    # The last character ends the backend's id: bq-finance_, not bq-finance2_.
+    _matches(r"[A-Za-z0-9][A-Za-z0-9._-]*_", 'must be a gateway backend\'s id and "_", such as bq-finance_'),
+]
 
 
 def _variable(start: str = "") -> AfterValidator:
@@ -68,16 +69,9 @@ class Gateway(_Strict):
 
     key_env: Annotated[str, _variable("MCP_KEY_")]
     """The variable with its service account key (G32), for people's turns when the gateway isn't told who the person
-    is."""
+    is. No two agents share one."""
     tool_prefix: Prefix
     """Only gateway tools whose names start with the prefix are given to the agent."""
-    tool_prefix_env: Annotated[str, _variable("MCP_TOOL_PREFIX_")] | None = None
-    """A variable that replaces tool_prefix where it is set."""
-
-    @property
-    def prefix(self) -> str:
-        """The one in effect."""
-        return settings.optional(self.tool_prefix_env or "", self.tool_prefix)
 
 
 class Http(_Strict):
@@ -123,13 +117,8 @@ class DomainAgent(_Agent):
         return True
 
     def setting_problems(self) -> list[str]:
-        found = []
-        if "web_chat" in self.entry_points and not settings.names_the_person():
-            found += _unset("gateway.key_env", self.gateway.key_env)
-        # The file's own prefix was checked already, so a bad one is the variable's.
-        if not re.fullmatch(PREFIX, self.gateway.prefix, re.ASCII):
-            found.append(f"gateway.tool_prefix_env: the value of {self.gateway.tool_prefix_env} {BAD_PREFIX}")
-        return found
+        needs_key = "web_chat" in self.entry_points and not settings.names_the_person()
+        return _unset("gateway.key_env", self.gateway.key_env) if needs_key else []
 
 
 def _people_only(entry_points: list[EntryPoint]) -> list[EntryPoint]:
@@ -182,11 +171,16 @@ def _load(folder: Path) -> tuple[Agent, ...]:
         raise ManifestError(f"There are no agent files (*.yaml) in {folder}. Set AGENTS_DIR to their folder.")
     found: list[Agent] = []
     problems: list[str] = []
+    ids: dict[str, str] = {}  # the file that has each, by name
+    keys: dict[str, str] = {}
     for file in files:
         agent, wrong = _read(file)
         if agent:
-            if other := next((other for other in found if other.id == agent.id), None):
-                wrong.append(f"id: already used in {other.file.name}")
+            if (first := ids.setdefault(agent.id, file.name)) != file.name:
+                wrong.append(f"id: already used in {first}")
+            if isinstance(agent, DomainAgent):
+                if (first := keys.setdefault(agent.gateway.key_env, file.name)) != file.name:
+                    wrong.append(f"gateway.key_env: already used in {first}")
             found.append(agent)
         problems += [f"{file}: {problem}" for problem in wrong]
     if problems:
