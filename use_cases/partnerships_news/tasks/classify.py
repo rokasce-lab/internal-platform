@@ -6,7 +6,7 @@ from typing import Any
 from agent_chat.run import StepContext
 
 from .. import checks, parameters
-from ..asking import REFUSED, ask
+from ..asking import NoAnswer, ask
 from ..event_types import EVENT_TYPES
 from ..parameters import Company
 
@@ -42,31 +42,20 @@ async def classify(context: StepContext) -> dict[str, Any]:
     """`{articles}`: each as the dedup step left it but without the snippet, which nothing needs after this, and with
     the model's verdict (`_judge`). One model call at a time, and each article's verdict is stored as soon as it is
     there: an attempt that is cut short, by a restart or by its time limit, leaves the next one only the articles that
-    are still open.
-
-    An article that the model refuses to judge is `unclassified` too. When it refused every one it is the service that
-    fails, and so does the step."""
+    are still open."""
     asked = parameters.read(context.parameters)
     companies = {company.id: company for company in asked.companies}
-    articles = context.results["dedup"]["articles"]
     judged: list[dict[str, Any]] = []
-    refusals: list[Exception] = []
-    for number, article in enumerate(articles):
+    for number, article in enumerate(context.results["dedup"]["articles"]):
         company = companies[article["company_id"]]
-        try:
-            verdict = await context.once(f"article-{number}", lambda a=article, c=company: _judge(context, c, a))
-        except REFUSED as error:
-            refusals.append(error)
-            verdict = _unclassified(error)
+        verdict = await context.once(f"article-{number}", lambda a=article, c=company: _judge(context, c, a))
         judged.append({key: value for key, value in article.items() if key != "snippet"} | verdict)
-    if refusals and len(refusals) == len(articles):
-        raise refusals[-1]
     return {"articles": judged}
 
 
 async def _judge(context: StepContext, company: Company, article: dict[str, Any]) -> dict[str, Any]:
     """`{outcome: "event", event_type, score, why}`, `{outcome: "off_topic"}`, or `{outcome: "unclassified", problem}`
-    when the model's reply could not be used twice in a row (asking.py), so that one odd reply does not fail the run."""
+    when the model's reply could not be used, or it refused, twice in a row (asking.py): that does not fail the run."""
     event_types = {
         id: description
         for id, description in EVENT_TYPES.items()
@@ -78,12 +67,8 @@ async def _judge(context: StepContext, company: Company, article: dict[str, Any]
     ]
     try:
         return await ask(messages, lambda reply: checks.verdict(reply, event_types), context.add_usage)
-    except checks.Malformed as error:
-        return _unclassified(error)
-
-
-def _unclassified(error: Exception) -> dict[str, Any]:
-    return {"outcome": "unclassified", "problem": checks.cut(str(error), MAX_PROBLEM)}
+    except NoAnswer as error:
+        return {"outcome": "unclassified", "problem": checks.cut(str(error), MAX_PROBLEM)}
 
 
 def _listed(event_types: dict[str, str]) -> str:

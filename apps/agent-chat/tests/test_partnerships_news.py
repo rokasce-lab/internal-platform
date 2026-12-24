@@ -507,13 +507,15 @@ def test_an_article_that_the_model_refuses_does_not_fail_the_others(world: World
     assert (result["counts"]["collected"], result["counts"]["unclassified"]) == (3, 1)
 
 
-def test_when_every_article_is_refused_the_step_is_tried_again(world: World, found: dict) -> None:
-    found["c-1"] = [article("One"), article("Two")]
-    moods = iter([Response("no credit", 400)] * 4 + [verdict("other", 70)] * 2)
-    world.model = lambda messages: next(moods)
+@pytest.mark.parametrize("status", [400, 404, 422])
+def test_a_run_whose_only_article_is_refused_succeeds(world: World, found: dict, status: int) -> None:
+    found["c-1"] = [article("Fraud")]
+    world.model = lambda messages: Response("content filter", status)
     run = carry_out({"companies": [ACME], "since": SINCE})
-    assert attempts(run)[2:4] == [("classify", 1, "failed"), ("classify", 2, "succeeded")]
-    assert outputs(run)["deliver"]["counts"]["kept"] == 2
+    assert attempts(run)[2:] == [("classify", 1, "succeeded"), ("deliver", 1, "succeeded")]
+    assert judged(world) == {"Fraud": 2}
+    counts = outputs(run)["deliver"]["counts"]
+    assert (counts["collected"], counts["unclassified"], counts["kept"]) == (1, 1, 0)
 
 
 # The sources
@@ -600,15 +602,27 @@ def test_a_search_that_is_refused_does_not_fail_the_others(
     assert (result["not_searched"], result["counts"]["kept"]) == (["c-1"], 1)
 
 
-@pytest.mark.parametrize("status", [400, 401])
+def test_a_run_whose_only_search_is_refused_succeeds(
+    world: World, unconfigured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PARTNERSHIPS_NEWS_SEARCH_MODEL", "a-model-that-searches")
+    world.model = lambda messages: Response("content filter", 400)
+    run = carry_out({"companies": [ACME], "since": SINCE})
+    assert attempts(run)[0] == ("collect", 1, "succeeded")
+    assert searched(world) == ["Company: Acme Pay"] * 2
+    result = outputs(run)["deliver"]
+    assert (result["events"], result["not_searched"], result["counts"]["not_searched"]) == ([], ["c-1"], 1)
+
+
+@pytest.mark.parametrize("status", [401, 403, 408, 429, 503])
 def test_a_search_service_that_fails_is_the_runners_to_try_again(
     world: World, unconfigured: None, monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
-    """Refused for every company, or an error that is not about the request."""
     monkeypatch.setenv("PARTNERSHIPS_NEWS_SEARCH_MODEL", "a-model-that-searches")
-    failures = iter([Response("down", status)] * (4 if status == 400 else 1))
-    world.model = lambda messages: next(failures, '{"articles": []}')
-    run = carry_out({"companies": [ACME, BOLT], "since": SINCE})
+    failure = Response("down", status, {"x-should-retry": "false"})  # the client's own retries are not the subject
+    replies = iter([failure])
+    world.model = lambda messages: next(replies, '{"articles": []}')
+    run = carry_out({"companies": [ACME], "since": SINCE})
     assert attempts(run)[:2] == [("collect", 1, "failed"), ("collect", 2, "succeeded")]
     assert outputs(run)["deliver"]["not_searched"] == []
 

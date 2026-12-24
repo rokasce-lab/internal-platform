@@ -16,6 +16,6 @@ class NewsSource(Protocol):
     async def articles(self, company: Company, since: date, used: Used) -> list[Any]:
         """Recent articles that mention the company, ideally from `since` on and each `{title, url, published,
         snippet}`. They are taken as found: the collect step checks each one (checks/articles.py). It
-        raises Malformed when its answer can't be read, and one of REFUSED (asking.py) when it won't answer for this
-        company: the run then goes on without the company. Any other error fails the step, which is tried again."""
+        raises NoAnswer (asking.py) when it has none for this company, and the run then goes on without the company. Any
+        other error fails the step, which is tried again."""
         ...
