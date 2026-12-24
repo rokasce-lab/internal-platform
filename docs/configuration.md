@@ -53,6 +53,7 @@ empty. No use case in the repo declares one yet. `GET /api/workflows` lists the 
 
 When a workflow runs by itself is not configuration: its [schedule](architecture.md#schedules) is written in the use
 case's code, and changes with a pull request and a deploy. Only `SCHEDULER`, above, is a setting.
+An admin can switch one workflow's schedule off and on while the server runs.
 
 ## Sign-in
 

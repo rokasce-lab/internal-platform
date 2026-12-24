@@ -214,13 +214,15 @@ doesn't.
 
 The runs that a [schedule](architecture.md#schedules) started are at `/api/runs?trigger=schedule`, for admins. Each
 has `scheduledFor`, the slot it is for, and `late`, which is `true` when it started more than a minute after that.
-The log has a warning for each late run, and one that says how many slots before it got no run. Nobody is told when a
+What became of every slot, also of those that got no run, is at `/api/workflows/<name>/schedule`, for admins: see
+[what became of each slot](architecture.md#what-became-of-each-slot). The log has a warning for each late run, each slot
+that was skipped because the last run was still going, and each gap of slots that got no run. Nobody is told when a
 scheduled run fails: look at `/api/runs?trigger=schedule&status=failed`.
 
 The first start of a version that records who started a run adds three columns to the table of runs and fills them in
 for the rows that are there. Nothing has to be done by hand, and no row is lost: see
-[storage](architecture.md#storage). The first start of a version with schedules adds two more columns and a table in
-the same way.
+[storage](architecture.md#storage). The first start of a version with schedules adds two more columns and three
+tables in the same way.
 
 ## Everyday tasks
 
@@ -233,7 +235,9 @@ the same way.
 | Give a workflow a service identity | Have the gateway's owners issue an account for the workflow, with only its tools. Declare the identity in the use case, set the variable it names to the account's key, and deploy: see [adding a use case](adding-a-use-case.md#4-decide-who-may-start-it-and-what-it-runs-as). |
 | List every workflow, with what it runs as, who may start it and when it is next due | `GET /api/workflows` as an admin or one of `INVENTORY_READERS`: see [the inventory](agents.md#workflows). |
 | Run a workflow on a schedule | Give it a service identity, declare `schedule=Schedule(...)` in the use case, and deploy: see [adding a use case](adding-a-use-case.md#4-decide-who-may-start-it-and-what-it-runs-as). Its first run is for the next slot after the deploy. |
-| Stop the scheduled runs | All of them: set `SCHEDULER=off` and restart. The runs that are under way go on. One workflow's: take the schedule out of the use case and deploy, which also fails a scheduled run of it that is under way. |
+| Stop the scheduled runs | All of them: set `SCHEDULER=off` and restart. The runs that are under way go on. One workflow's: see the next row. |
+| Switch one workflow's schedule off or on | As an admin, `POST /api/workflows/<name>/schedule` with `{"on": false}` or `{"on": true}`. There is no page for it yet; in the browser's console on one of the platform's pages: `await fetch('/api/workflows/<name>/schedule', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"on": false}' })`. No deploy or restart is needed, and a run that is under way goes on. Once it is on again, the newest slot that was skipped runs, late. |
+| See why a scheduled run didn't happen | As an admin, `GET /api/workflows/<name>/schedule`: the [outcome](architecture.md#what-became-of-each-slot) of each slot, and who switched the schedule off or on. |
 | The server doesn't start: "Workflow ... has a schedule and no service identity" | A scheduled run must run as the workflow's own account: declare a `service_identity`. Other messages name what is wrong with the schedule itself: the expression, or the timezone. See [schedules](architecture.md#schedules). |
 | Run a second instance, for a test | Set `SCHEDULER=off` on it, and give it its own `DATA_DIR`. See [limits](architecture.md#limits-of-the-current-deployment). |
 | The server doesn't start: "The service identity ... of the workflow ..." | The message says what is wrong: its variable is not set, or another workflow or an agent has the same variable or name. See [identity](identity.md#runs). |

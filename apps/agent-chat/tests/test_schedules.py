@@ -1,5 +1,5 @@
 """Workflows that run by themselves: when a schedule is due, the one run that each slot gets, what it runs as, what
-happens to the slots that the server missed, and switching the scheduler off. The tests say what time it is.
+happens to the slots that get none, and switching one schedule or the scheduler off. The tests say what time it is.
 
 The scheduled workflow is the one of fixtures/use_cases/morning_report: every day at 06:00 in Vilnius, which is 04:00
 UTC in winter and 03:00 UTC in summer."""
@@ -39,11 +39,13 @@ def ms(moment: str) -> int:
 
 
 def look(*moments: str) -> list[dict[str, Any]]:
-    """The scheduler looks at each of these moments. Returns the runs that it started, once they are over."""
+    """The scheduler looks at each of these moments, with the runs of the one before over. Returns the runs that it
+    started."""
 
     async def scenario() -> list[dict[str, Any]]:
-        started = [run for moment in moments for run in scheduler.tick(at(moment))]
-        return [await _until(lambda run=run: over(run["id"])) for run in started]
+        return [
+            await _until(lambda run=run: over(run["id"])) for moment in moments for run in scheduler.tick(at(moment))
+        ]
 
     return asyncio.run(scenario())
 
@@ -51,6 +53,22 @@ def look(*moments: str) -> list[dict[str, Any]]:
 def slots() -> list[int]:
     """What the scheduled runs so far were for, oldest first."""
     return sorted(run["scheduledFor"] for run in db.list_runs(trigger="schedule"))
+
+
+def became(workflow: str = REPORT) -> list[tuple[str, str, int | None, str, str | None]]:
+    """What is kept of the workflow's slots, oldest first: the first and the last of each row, how many, and the rest."""
+
+    def text(ms: int) -> str:
+        return f"{datetime.fromtimestamp(ms / 1000, UTC):%Y-%m-%d %H:%M}"
+
+    return [
+        (text(row["firstSlot"]), text(row["slot"]), row["count"], row["outcome"], row["runId"])
+        for row in reversed(db.list_schedule_slots(workflow))
+    ]
+
+
+def one(slot: str, outcome: str, run: dict[str, Any] | None = None) -> tuple[str, str, int, str, str | None]:
+    return (slot, slot, 1, outcome, run["id"] if run else None)
 
 
 def on(monkeypatch: pytest.MonkeyPatch, cron: str, timezone: str = "UTC") -> None:
@@ -84,6 +102,7 @@ def test_a_due_slot_starts_one_run_as_the_workflows_service_identity(world: Worl
     [next_day] = look("2025-03-04 04:00:00")
     assert (next_day["scheduledFor"], next_day["id"] != run["id"]) == (ms("2025-03-04 04:00"), True)
     assert len(db.list_runs()) == 2
+    assert became() == [one("2025-03-03 04:00", "started", run), one("2025-03-04 04:00", "started", next_day)]
 
 
 def test_a_scheduled_run_has_the_key_of_its_service_identity(minutely: Workflow, world: World) -> None:
@@ -130,20 +149,63 @@ def test_a_slot_that_is_looked_at_again_gives_the_run_that_is_there(world: World
     assert db.schedule_checked_until(REPORT) == ms("2025-03-03 04:00:30")
 
 
-def test_a_slot_gets_its_run_while_the_last_run_is_still_going(minutely: Workflow, world: World) -> None:
-    async def scenario() -> list[dict[str, Any]]:
+def test_a_slot_is_skipped_while_the_last_scheduled_run_is_still_going(
+    minutely: Workflow, world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def scenario() -> tuple[dict[str, Any], dict[str, Any]]:
         done = asyncio.Event()
         world.errand["fetch"] = lambda _: done.wait()
         scheduler.tick(at("2025-03-03 04:00:30"))
         [first] = scheduler.tick(at("2025-03-03 04:01:00"))
-        [second] = scheduler.tick(at("2025-03-03 04:02:00"))
-        assert [db.get_run(run["id"])["status"] for run in (first, second)] == ["running", "running"]
+        assert scheduler.tick(at("2025-03-03 04:02:00")) == scheduler.tick(at("2025-03-03 04:03:00")) == []
         done.set()
-        return [await _until(lambda run=run: over(run["id"])) for run in (first, second)]
+        await _until(lambda: over(first["id"]))
+        assert scheduler.tick(at("2025-03-03 04:03:30")) == []  # a skipped slot is not made up for
+        [second] = scheduler.tick(at("2025-03-03 04:04:00"))
+        return first, await _until(lambda: over(second["id"]))
 
-    first, second = asyncio.run(scenario())
-    assert (first["status"], second["status"]) == ("succeeded", "succeeded")
-    assert slots() == [ms("2025-03-03 04:01"), ms("2025-03-03 04:02")]
+    with caplog.at_level(logging.WARNING, "uvicorn.error"):
+        first, second = asyncio.run(scenario())
+    assert (second["status"], second["late"]) == ("succeeded", False)
+    assert became("errand") == [
+        one("2025-03-03 04:01", "started", first),
+        one("2025-03-03 04:02", "skipped_overlap"),
+        one("2025-03-03 04:03", "skipped_overlap"),
+        one("2025-03-03 04:04", "started", second),
+    ]
+    assert "errand gets no run for 2025-03-03 04:02 UTC: its last scheduled run is still going" in caplog.text
+
+
+def test_a_run_that_someone_started_does_not_hold_up_the_schedule(minutely: Workflow, world: World) -> None:
+    async def scenario() -> None:
+        done = asyncio.Event()
+        world.errand["fetch"] = lambda _: done.wait()
+        by_hand, _ = workflows.start("errand", {}, StartedBy("person", "root@example.com"), "manual")
+        scheduler.tick(at("2025-03-03 04:00:30"))
+        [run] = scheduler.tick(at("2025-03-03 04:01:00"))
+        assert db.get_run(by_hand["id"])["status"] in ("queued", "running")
+        done.set()
+        for started in (by_hand, run):
+            await _until(lambda started=started: over(started["id"]))
+
+    asyncio.run(scenario())
+
+
+def test_a_run_and_the_record_of_its_slot_are_stored_together(
+    minutely: Workflow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    look("2025-03-03 04:00:30")
+    usual = db.keep_schedule_slot
+
+    def broken(*given: Any, **more: Any) -> None:
+        raise OSError("the disk is full")
+
+    monkeypatch.setattr(db, "keep_schedule_slot", broken)
+    assert look("2025-03-03 04:01:10") == []
+    assert (db.list_runs(), became("errand")) == ([], [])
+    monkeypatch.setattr(db, "keep_schedule_slot", usual)
+    [run] = look("2025-03-03 04:01:40")
+    assert became("errand") == [one("2025-03-03 04:01", "started", run)]
 
 
 def test_a_workflow_that_cannot_be_started_is_tried_again_and_stops_no_other(
@@ -184,31 +246,57 @@ def test_after_downtime_only_the_newest_missed_slot_runs_and_is_late(
     assert (run["scheduledFor"], run["late"], run["status"]) == (ms("2025-03-03 05:00"), True, "succeeded")
     assert run["createdAt"] > run["scheduledFor"]
     assert f"Run {run['id']} of {REPORT} is for 2025-03-03 05:00 UTC and starts late" in caplog.text
-    assert f"Slots of {REPORT} before 2025-03-03 05:00 UTC that were missed and get no run: 4" in caplog.text
+    assert f"Slots of {REPORT} before 2025-03-03 05:00 UTC that get no run (missed): 4" in caplog.text
     assert look("2025-03-03 05:20:30", "2025-03-03 05:59:59") == []
     assert slots() == [ms("2025-03-03 05:00")]  # no run for the four before it, then or later
 
     [on_time] = look("2025-03-03 06:00:20")
     assert (on_time["scheduledFor"], on_time["late"]) == (ms("2025-03-03 06:00"), False)
+    assert became() == [
+        ("2025-03-03 01:00", "2025-03-03 04:00", 4, "missed", None),
+        one("2025-03-03 05:00", "started_late", run),
+        one("2025-03-03 06:00", "started", on_time),
+    ]
 
 
 @pytest.mark.parametrize(
-    ("back", "runs_for"),
+    ("back", "runs_for", "missed"),
     [
-        ("2025-03-04 05:59", ["2025-03-03 06:00"]),  # a day late, less a minute
-        ("2025-03-04 06:00:01", []),  # more than a day late: too old
-        ("2025-03-09 12:00", []),
-        ("2025-03-10 12:00", ["2025-03-10 06:00"]),  # only the newest of two missed Mondays, the one of that day
+        ("2025-03-04 06:00:01", "2025-03-03 06:00", []),  # more than a day late
+        ("2025-03-09 12:00", "2025-03-03 06:00", []),
+        ("2025-03-10 12:00", "2025-03-10 06:00", [("2025-03-03 06:00", "2025-03-03 06:00", 1, "missed", None)]),
     ],
 )
-def test_a_missed_slot_older_than_a_day_gets_no_run(
-    world: World, monkeypatch: pytest.MonkeyPatch, back: str, runs_for: list[str]
+def test_the_newest_missed_slot_runs_however_old_it_is(
+    world: World, monkeypatch: pytest.MonkeyPatch, back: str, runs_for: str, missed: list[Any]
 ) -> None:
-    assert scheduler.CATCH_UP_S == 24 * 60 * 60
     on(monkeypatch, "0 6 * * 1")  # Mondays, and 3 March 2025 is one
     look("2025-03-03 05:59")
-    assert [(run["scheduledFor"], run["late"]) for run in look(back)] == [(ms(slot), True) for slot in runs_for]
-    assert look("2025-03-11 12:00") == []
+    [run] = look(back)
+    assert (run["scheduledFor"], run["late"]) == (ms(runs_for), True)
+    assert became() == [*missed, one(runs_for, "started_late", run)]
+    assert look(back) == []
+
+
+def test_a_long_gap_is_one_row_and_is_not_listed_slot_by_slot(
+    minutely: Workflow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    look("2025-01-01 00:00:30")
+    taken, usual = 0, Schedule._slots
+
+    def counted(schedule: Schedule, after: datetime) -> Any:
+        nonlocal taken
+        for slot in usual(schedule, after):
+            taken += 1
+            yield slot
+
+    monkeypatch.setattr(Schedule, "_slots", counted)
+    [run] = look("2025-03-03 04:00:10")  # two months, with 88,080 slots
+    assert became("errand") == [
+        ("2025-01-01 00:01", "2025-03-03 03:59", None, "missed", None),  # too many to be counted
+        one("2025-03-03 04:00", "started", run),
+    ]
+    assert taken < 2 * scheduler.COUNT_UP_TO
 
 
 @pytest.mark.parametrize(("after_s", "late"), [(45, False), (60, False), (61, True), (300, True)])
@@ -235,6 +323,120 @@ def test_a_schedule_that_is_new_starts_with_its_next_slot(world: World, monkeypa
     assert [run["scheduledFor"] for run in look("2025-03-05 04:00:05")] == [ms("2025-03-05 04:00")]
 
 
+# Switching one schedule off and on
+
+
+def test_a_schedule_that_is_switched_off_starts_nothing_and_records_what_it_skips(
+    minutely: Workflow, world: World
+) -> None:
+    look("2025-03-03 04:00:30")
+    scheduler.switch("errand", False, "root@example.com")
+    db._open.cache_clear()  # it stays off after a restart
+    assert look("2025-03-03 04:01:00", "2025-03-03 04:01:30", "2025-03-03 04:02:00", "2025-03-03 04:05:00") == []
+    off = [
+        one("2025-03-03 04:01", "skipped_off"),
+        one("2025-03-03 04:02", "skipped_off"),
+        ("2025-03-03 04:03", "2025-03-03 04:04", 2, "skipped_off", None),  # the scheduler was away for these
+    ]
+    assert became("errand") == [*off, one("2025-03-03 04:05", "skipped_off")]
+
+    scheduler.switch("errand", True, "root@example.com")
+    [run] = look("2025-03-03 04:05:30", "2025-03-03 04:05:50")  # the newest that was skipped, once
+    assert (run["scheduledFor"], run["late"]) == (ms("2025-03-03 04:05"), True)
+    assert became("errand") == [*off, one("2025-03-03 04:05", "started_late", run)]
+    [on_time] = look("2025-03-03 04:06:00")
+    assert (on_time["scheduledFor"], on_time["late"]) == (ms("2025-03-03 04:06"), False)
+
+
+def test_a_newer_slot_runs_instead_of_the_one_that_was_skipped(minutely: Workflow) -> None:
+    look("2025-03-03 04:00:30")
+    scheduler.switch("errand", False, "root@example.com")
+    look("2025-03-03 04:01:10")
+    scheduler.switch("errand", True, "root@example.com")
+    [run] = look("2025-03-03 04:02:10", "2025-03-03 04:02:40")
+    assert became("errand") == [one("2025-03-03 04:01", "skipped_off"), one("2025-03-03 04:02", "started", run)]
+
+
+def test_switching_a_schedule_off_does_not_touch_the_run_under_way(minutely: Workflow, world: World) -> None:
+    async def scenario() -> dict[str, Any]:
+        done = asyncio.Event()
+        world.errand["fetch"] = lambda _: done.wait()
+        scheduler.tick(at("2025-03-03 04:00:30"))
+        [run] = scheduler.tick(at("2025-03-03 04:01:00"))
+        scheduler.switch("errand", False, "root@example.com")
+        assert scheduler.tick(at("2025-03-03 04:02:00")) == []
+        done.set()
+        return await _until(lambda: over(run["id"]))
+
+    assert asyncio.run(scenario())["status"] == "succeeded"
+
+
+def test_a_schedule_that_comes_back_makes_up_for_nothing_that_was_skipped_before(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = workflows._registered[REPORT]
+    look("2025-03-03 03:00")
+    scheduler.switch(REPORT, False, "root@example.com")
+    look("2025-03-03 04:00:10")
+    register(monkeypatch, replace(report, schedule=None))
+    look("2025-03-03 05:00")
+    register(monkeypatch, report)
+    look("2025-03-03 06:00")
+    assert not scheduler.switched_on(REPORT)  # what an admin switched off stays off
+    scheduler.switch(REPORT, True, "root@example.com")
+    assert look("2025-03-03 07:00") == []
+    assert became() == [one("2025-03-03 04:00", "skipped_off")]
+
+
+def test_an_admin_switches_a_schedule_and_reads_its_slots(
+    visitor: httpx.Client, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INVENTORY_READERS", "sam@example.com")
+    path = f"/api/workflows/{REPORT}/schedule"
+    root = sign_in(visitor, "root@example.com")
+    assert root.get(path).json() == {"on": True, "switches": [], "slots": []}
+    [run] = look("2025-03-03 03:59", "2025-03-03 04:00:10")
+
+    assert root.post(path, json={"on": True}).json()["switches"] == []  # it was on already
+    before = db.now()
+    answer = root.post(path, json={"on": False})
+    assert (answer.status_code, answer.json()["on"]) == (200, False)
+    [switched] = answer.json()["switches"]
+    assert (switched["on"], switched["changedBy"]) == (False, "root@example.com")
+    assert before <= switched["changedAt"] <= db.now()
+    look("2025-03-04 04:00:10")
+    slots = root.get(path).json()["slots"]
+    assert [(slot["slot"], slot["outcome"], slot["runId"]) for slot in slots] == [
+        (ms("2025-03-04 04:00"), "skipped_off", None),
+        (ms("2025-03-03 04:00"), "started", run["id"]),
+    ]
+
+    def listed() -> dict[str, Any]:
+        return {workflow["name"]: workflow for workflow in root.get("/api/workflows").json()}[REPORT]["schedule"]
+
+    last = {"changedAt": switched["changedAt"], "changedBy": "root@example.com"}
+    assert (listed()["on"], listed()["nextDue"], listed()["lastSwitch"]) == (False, None, last)
+
+    for wrong in ({}, {"on": "off"}, {"on": 0}, {"on": True, "until": "monday"}):
+        assert root.post(path, json=wrong).status_code == 422
+    assert root.post(path, json={"on": True}, headers={"sec-fetch-site": "same-site"}).status_code == 403
+    for name in ("greeting", "nobodys"):  # one without a schedule, and none
+        assert root.get(f"/api/workflows/{name}/schedule").status_code == 404
+        assert root.post(f"/api/workflows/{name}/schedule", json={"on": False}).status_code == 404
+
+    for someone in ("sam@example.com", "ana@example.com"):  # a reader of the inventory, and anyone else
+        sign_in(visitor, someone)
+        assert visitor.get(path).status_code == visitor.get("/api/prompts").status_code >= 400
+        assert visitor.post(path, json={"on": True}).status_code >= 400
+    sign_in(visitor, "sam@example.com")
+    assert listed()["lastSwitch"] == {"changedAt": switched["changedAt"]}  # when, not who
+    assert not scheduler.switched_on(REPORT)
+
+    sign_in(visitor, "root@example.com")
+    assert [change["on"] for change in root.post(path, json={"on": True}).json()["switches"]] == [True, False]
+    assert listed()["nextDue"] > db.now()
+
+
 # Timezones
 
 
@@ -247,7 +449,7 @@ def test_a_schedule_keeps_its_local_time_when_the_clocks_change(world: World) ->
         ms("2025-03-30 03:00"),
         ms("2025-03-31 03:00"),
     ]
-    # And back again on 26 October. The server was away all summer: only that day's slot is caught up on.
+    # And back again on 26 October. The server was away all summer: only the newest slot is caught up on.
     [caught_up] = look("2025-10-24 12:00")
     assert (caught_up["scheduledFor"], caught_up["late"]) == (ms("2025-10-24 03:00"), True)
     moments = [f"2025-10-{day} {hour}:00:05" for day in (25, 26, 27) for hour in ("03", "04")]
@@ -277,6 +479,39 @@ def test_the_slots_of_a_night_when_the_clocks_change(cron: str, night: str, due:
     slots = schedule.due(at(f"{night} 00:00") - timedelta(seconds=1), at(f"{night} 02:00"))
     assert slots == [at(f"{night} {time}") for time in due]
     assert all(slot.tzinfo is UTC for slot in slots)
+
+
+@pytest.mark.parametrize(
+    ("cron", "first", "following"),
+    [
+        ("30 3 * * *", "01:00", "2025-10-27 01:30"),  # the first 03:30 was at 00:30 UTC
+        ("30 3 * * *", "01:10", "2025-10-27 01:30"),
+        ("30 3 * * *", "01:45", "2025-10-27 01:30"),
+        ("30 3 * * *", "00:45", "2025-10-27 01:30"),
+        ("*/30 * * * *", "01:10", "2025-10-26 01:30"),
+    ],
+)
+def test_no_slot_is_before_the_moment_asked_about_in_the_hour_that_comes_twice(
+    cron: str, first: str, following: str
+) -> None:
+    """On 26 October 2025 the second 03:00 to 04:00 in Vilnius is 01:00 to 02:00 UTC."""
+    schedule, moment = Schedule(cron, "Europe/Vilnius"), at(f"2025-10-26 {first}")
+    assert schedule.next_after(moment) == at(following)
+    assert schedule.due(moment, moment + timedelta(seconds=30)) == []
+    assert schedule.newest_due(moment, moment + timedelta(seconds=30)) is None
+    assert schedule.due(moment, at(following))[0] == at(following)
+
+
+@pytest.mark.parametrize("cron", ["30 3 * * *", "*/15 * * * *", "0 */2 * * *", "* 3 * * 0", "0 6 1 * *"])
+@pytest.mark.parametrize("day", ["2025-03-30", "2025-10-26"])
+def test_the_newest_slot_is_the_last_of_those_that_are_due(cron: str, day: str) -> None:
+    schedule = Schedule(cron, "Europe/Vilnius")
+    start = at(f"{day} 00:00") - timedelta(hours=2)
+    moments = [start + timedelta(minutes=7 * step, seconds=11) for step in range(60)]
+    for after in moments[::6]:
+        for until in moments:
+            due = schedule.due(after, until)
+            assert schedule.newest_due(after, until) == (due[-1] if due else None)
 
 
 def test_a_schedule_is_in_utc_unless_it_names_a_timezone() -> None:
@@ -493,7 +728,13 @@ def test_the_inventory_shows_a_workflows_schedule_and_when_it_is_next_due(
         "version": "1",
         "steps": ["write"],
         "serviceIdentity": {"name": REPORT, "variable": "MORNING_REPORT_GATEWAY_KEY"},
-        "schedule": {"cron": "0 6 * * *", "timezone": "Europe/Vilnius", "parameters": {"edition": "morning"}},
+        "schedule": {
+            "cron": "0 6 * * *",
+            "timezone": "Europe/Vilnius",
+            "parameters": {"edition": "morning"},
+            "on": True,
+            "lastSwitch": None,
+        },
         "mayStart": {"admins": True, "peopleCount": 0, "apiKeys": [], "people": []},
     }
     assert db.now() < next_due <= db.now() + 24 * 60 * 60 * 1000

@@ -1,6 +1,6 @@
 """SQLite under DATA_DIR (/data in the vibe app environment, the only persistent path): conversations, turns, spans,
-prompt versions, the runs of chat turns and workflows with their steps, the steps' items and the steps' spans, and how
-far the scheduler has looked.
+prompt versions, the runs of chat turns and workflows with their steps, the steps' items and the steps' spans, and of
+the schedules how far the scheduler has looked, what became of each slot, and who switched one off or on.
 
 Called from the event loop only, so one connection is enough. Rows come back as the pages read them (camelCase).
 """
@@ -74,6 +74,8 @@ CREATE INDEX IF NOT EXISTS prompt_versions_key ON prompt_versions(key, id);
 # table, as they were added to tables that had rows (_add_started_by); every row has them once the database is open.
 # scheduled_for and late are only those of a run that a schedule started: the slot it is for, and whether it was
 # started late (1) or not (0).
+# schedule_slots has a row for each slot. Only the slots that were missed one after the other share a row: it is under
+# the last of them, with the first in first_slot, and count is empty when they were too many to be counted.
 RUNS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
@@ -144,6 +146,24 @@ CREATE TABLE IF NOT EXISTS schedules (
   workflow TEXT PRIMARY KEY,
   checked_until BIGINT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS schedule_slots (
+  workflow TEXT NOT NULL,
+  slot BIGINT NOT NULL,
+  first_slot BIGINT NOT NULL,
+  count BIGINT,
+  outcome TEXT NOT NULL,
+  run_id TEXT,
+  recorded_at BIGINT NOT NULL,
+  PRIMARY KEY (workflow, slot)
+);
+CREATE TABLE IF NOT EXISTS schedule_switches (
+  workflow TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  is_on INTEGER NOT NULL,
+  changed_by TEXT NOT NULL,
+  changed_at BIGINT NOT NULL,
+  PRIMARY KEY (workflow, position)
+);
 """
 
 RESTARTED = "the server restarted during this turn"
@@ -208,7 +228,7 @@ def _run(sql: str, *values: Any) -> list[dict[str, Any]]:
 
 
 @contextmanager
-def _together() -> Generator[None]:
+def together() -> Generator[None]:
     """What is written inside is stored as a whole or not at all. Nothing may be awaited inside."""
     _run("BEGIN")
     try:
@@ -271,7 +291,7 @@ def insert_turn(
     at = now()
     program = source == "api"
     who = ("api_key" if program else "person", owner.removeprefix("api:") if program else owner, subject)
-    with _together():
+    with together():
         _run(
             """INSERT INTO turns (id, conversation_id, owner, source, question, status, started_at)
                VALUES (?, ?, ?, ?, ?, 'running', ?)""",
@@ -287,7 +307,7 @@ def insert_turn(
 
 def finish_turn(id: str, answer: str | None, error: str | None, stopped: bool = False) -> None:
     """Stopped: by the user, which is no failure of its run."""
-    with _together():
+    with together():
         _run(
             "UPDATE turns SET answer = ?, error = ?, status = ?, ended_at = ? WHERE id = ?",
             *(answer, error, "error" if error else "ok", now(), id),
@@ -561,7 +581,7 @@ def keep_step_item(idempotency_key: str, run_id: str, output: str) -> str:
     return _run("SELECT output FROM step_items WHERE idempotency_key = ?", idempotency_key)[0]["output"]
 
 
-# Schedules: one row per workflow that has one.
+# Schedules: how far the scheduler has looked, one row per workflow that has one; their slots; and their switches.
 
 
 def schedule_checked_until(workflow: str) -> int | None:
@@ -582,3 +602,53 @@ def forget_schedules_except(workflows: list[str]) -> None:
     """Of the workflows that have no schedule any more: one that gets a schedule again starts anew."""
     kept = f" WHERE workflow NOT IN ({', '.join('?' * len(workflows))})" if workflows else ""
     _run(f"DELETE FROM schedules{kept}", *workflows)
+
+
+def keep_schedule_slot(
+    workflow: str, slot: int, outcome: str, run_id: str | None = None, first: int | None = None, count: int | None = 1
+) -> None:
+    """What became of a slot, or of the `count` slots from `first` to this one. It replaces what was kept of the slot."""
+    _run(
+        """INSERT INTO schedule_slots (workflow, slot, first_slot, count, outcome, run_id, recorded_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (workflow, slot) DO UPDATE SET first_slot = excluded.first_slot, count = excluded.count,
+             outcome = excluded.outcome, run_id = excluded.run_id, recorded_at = excluded.recorded_at""",
+        *(workflow, slot, slot if first is None else first, count, outcome, run_id, now()),
+    )
+
+
+def list_schedule_slots(workflow: str, until: int | None = None, limit: int = 200) -> list[dict[str, Any]]:
+    """The newest first; with `until`, only what had begun by then."""
+    return _run(
+        """SELECT slot, first_slot AS "firstSlot", count, outcome, run_id AS "runId", recorded_at AS "recordedAt"
+           FROM schedule_slots WHERE workflow = ? AND (? IS NULL OR first_slot <= ?) ORDER BY slot DESC LIMIT ?""",
+        *(workflow, until, until, limit),
+    )
+
+
+def scheduled_run_under_way(workflow: str) -> bool:
+    return bool(
+        _run(
+            """SELECT id FROM runs WHERE kind = 'workflow' AND name = ? AND trigger = 'schedule'
+                 AND status IN ('queued', 'running') LIMIT 1""",
+            workflow,
+        )
+    )
+
+
+def insert_schedule_switch(workflow: str, on: bool, by: str) -> None:
+    _run(
+        """INSERT INTO schedule_switches (workflow, position, is_on, changed_by, changed_at)
+           SELECT ?, COUNT(*) + 1, ?, ?, ? FROM schedule_switches WHERE workflow = ?""",
+        *(workflow, int(on), by, now(), workflow),
+    )
+
+
+def list_schedule_switches(workflow: str, limit: int = 200) -> list[dict[str, Any]]:
+    """Every time that someone switched the workflow's schedule off or on, the newest first."""
+    rows = _run(
+        """SELECT is_on AS "on", changed_by AS "changedBy", changed_at AS "changedAt"
+           FROM schedule_switches WHERE workflow = ? ORDER BY position DESC LIMIT ?""",
+        *(workflow, limit),
+    )
+    return [row | {"on": bool(row["on"])} for row in rows]

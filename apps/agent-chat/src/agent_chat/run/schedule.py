@@ -15,7 +15,7 @@ when that timezone's clocks change, the slots are those of Debian's cron, as cro
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -46,17 +46,35 @@ class Schedule:
             raise ValueError(f"The schedule {self.cron!r} is never due.") from None
 
     def _slots(self, after: datetime) -> Iterator[datetime]:
-        return CronSim(self.cron, after.astimezone(ZoneInfo(self.timezone)))
+        """The slots after this moment, oldest first, in UTC. From inside an hour that comes twice, cronsim begins with
+        a fixed time's slot in the first of the two, also when that is over."""
+        after = after.astimezone(UTC)
+        slots = (slot.astimezone(UTC) for slot in CronSim(self.cron, after.astimezone(ZoneInfo(self.timezone))))
+        return (slot for slot in slots if slot > after)
 
     def next_after(self, moment: datetime) -> datetime:
         """The first slot after this moment, in UTC."""
-        return next(self._slots(moment)).astimezone(UTC)
+        return next(self._slots(moment))
 
-    def due(self, after: datetime, until: datetime) -> list[datetime]:
-        """The slots after the one moment and not after the other, oldest first, in UTC."""
+    def newest_due(self, after: datetime, until: datetime) -> datetime | None:
+        """The last slot after the one moment and not after the other, in UTC. Found by halving the time between them,
+        so that a long one with many slots takes no longer than a short one."""
+        if self.next_after(after) > until:
+            return None
+        before, end = after, until  # the slot is after `before` and not after `end`
+        while end - before > timedelta(minutes=1):  # slots are whole minutes, so then only one is left
+            middle = before + (end - before) / 2
+            if self.next_after(middle) > until:
+                end = middle
+            else:
+                before = middle
+        return self.next_after(before)
+
+    def due(self, after: datetime, until: datetime, limit: int | None = None) -> list[datetime]:
+        """The slots after the one moment and not after the other, oldest first, in UTC: at most `limit` of them."""
         slots: list[datetime] = []
         for slot in self._slots(after):
-            if slot > until:
+            if slot > until or len(slots) == limit:
                 break
-            slots.append(slot.astimezone(UTC))
+            slots.append(slot)
         return slots

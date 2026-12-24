@@ -163,9 +163,11 @@ Workflow(
   start.
 - The parameters are the same in every scheduled run. What changes from run to run, such as today's list of leads,
   is for the first step to load. The news workflow has no schedule for that reason: its caller hands it the companies.
-- A run may start late, or not at all: after downtime only the newest missed slot runs, and none that is more than a
-  day old. And a slot gets its run even when the last run is still going. So a step shouldn't assume that it runs at
-  the minute the schedule says, nor that it runs alone.
+- A run may start late, or not at all: after downtime only the newest missed slot runs, however old it is, and a slot is
+  skipped while the last scheduled run is still going. So a step shouldn't assume that it runs at the minute the
+  schedule says, nor that every slot had its run. Scheduled runs don't overlap each other, but one that someone starts
+  by hand can overlap them.
+- An admin can switch the schedule off and on again without a deploy, and see what became of each slot.
 - The tests have a small scheduled use case:
   [`morning_report`](../apps/agent-chat/tests/fixtures/use_cases/morning_report/__init__.py).
 
