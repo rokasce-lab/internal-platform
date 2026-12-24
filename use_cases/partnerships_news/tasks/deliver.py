@@ -1,0 +1,48 @@
+"""Step 4: the run's result. The events worth the team's time, and what became of everything else."""
+
+from typing import Any
+
+from agent_chat.run import StepContext
+
+from .. import parameters
+
+
+async def deliver(context: StepContext) -> dict[str, Any]:
+    """`{source, since, keep_score, events, counts}`, which is what a caller reads (README.md, "The result"). An
+    event is `{company_id, company_name, event_type, score, why, title, url, published}`; the highest scores come
+    first. The counts add up: collected = duplicates + off_topic + unclassified + low_score + kept."""
+    asked = parameters.read(context.parameters)
+    names = {company.id: company.name for company in asked.companies}
+    collected, deduped = context.results["collect"], context.results["dedup"]
+    judged = context.results["classify"]["articles"]
+
+    found = [article for article in judged if article["outcome"] == "event"]
+    events = [
+        {
+            "company_id": article["company_id"],
+            "company_name": names[article["company_id"]],
+            "event_type": article["event_type"],
+            "score": article["score"],
+            "why": article["why"],
+            "title": article["title"],
+            "url": article["url"],
+            "published": article["published"],
+        }
+        for article in sorted(found, key=lambda article: -article["score"])
+        if article["score"] >= asked.keep_score
+    ]
+    counts = {
+        "collected": len(collected["articles"]),
+        "duplicates": deduped["duplicates"],
+        "off_topic": sum(article["outcome"] == "off_topic" for article in judged),
+        "unclassified": sum(article["outcome"] == "unclassified" for article in judged),
+        "low_score": len(found) - len(events),
+        "kept": len(events),
+    }
+    return {
+        "source": collected["source"],
+        "since": collected["since"],
+        "keep_score": asked.keep_score,
+        "events": events,
+        "counts": counts,
+    }

@@ -32,7 +32,10 @@ get no other admin right: put reviewers there. The fields, and what the list can
 - **The platform's process holds every credential.** Someone who can run code in the pod, or read its environment, has
   all of the keys above and the stored traces.
 - **A use case is code in that process.** Every folder in [`use_cases/`](../use_cases/README.md) is imported when the
-  server starts, and runs with all of its rights. There are none yet; review one like the platform's own code.
+  server starts, and runs with all of its rights. Review one like the platform's own code. The first is
+  [`partnerships_news`](../use_cases/partnerships_news/README.md): it calls models with the platform's key
+  (`gateways.complete`), and puts text from the web in front of a model, from whose reply it takes only a type from a
+  fixed list, a number and one line of text.
 - **The sign-in provider is trusted for `sub`, `email` and `email_verified`.** The allowlist and admin rights go by
   email.
 - **Admins see everything.** People in `ADMIN_EMAILS` can read every conversation, trace and run, including data they
@@ -65,6 +68,11 @@ get no other admin right: put reviewers there. The fields, and what the list can
     should confirm both.
 12. **Any admin can start any workflow.** Only programs are limited per workflow: an API key can start, and have resumed,
     just the workflows that name it in `allowed_api_keys`, which is empty by default.
+13. **A program reads its runs for as long as it has its key.** `GET /api/runs/<id>` answers the API key that a run ran
+    as, with the parameters and every step's result, also after the workflow stopped naming the key. Run ids are random
+    and a key can't list runs, so it needs the id it was given at the start.
+14. **A workflow step's model calls have no trace.** Only the run's token counts say that they were made. What the
+    step stored as its result is in the run.
 
 ## Checked only against stand-ins
 
@@ -78,6 +86,7 @@ systems accept it.
 | The real gateway with the per-person token | everything under [What the gateway must do](identity.md#what-the-gateway-must-do) |
 | The usage log | that `X-Request-Id` reaches it unchanged |
 | The apps data agent | the call has never been tried |
+| A model that searches the web, for the partnerships news | that the gateway has one, and that it answers in [the shape asked for](../use_cases/partnerships_news/README.md#the-news-sources) |
 | The deployed app | the image can't be built from this repo yet |
 
 ## Where to look first
@@ -88,7 +97,7 @@ systems accept it.
 | Can a session be forged or outlive the allowlist? | `identity/auth.py`: `_kept`, `current_user` | `test_sign_in.py` |
 | Can another site make a change with someone's cookie? | `identity/auth.py`: `own_pages_only` | `test_sign_in.py` |
 | Can someone reach another person's conversation? | `entrypoints/conversations.py`: `_visible`; `entrypoints/chat.py`: `chat`, `_run_of` | `test_sign_in.py`, `test_chat.py` |
-| Can someone read another person's run, or start a workflow without the right to? | `entrypoints/run_api.py`: `read_run`, `_starter`; `run/workflows.py`: `open_to` | `test_runs.py` |
+| Can someone read another person's or program's run, or start a workflow without the right to? | `entrypoints/run_api.py`: `read_run`, `_reader`, `_starter`; `run/workflows.py`: `open_to` | `test_runs.py`, `test_partnerships_news.py` |
 | Who can delete a run? | `entrypoints/run_api.py`: `delete_run` | `test_runs.py` |
 | Does a run go on after its owner lost access? | `entrypoints/run_api.py`: `may_still_run`; `run/workflows.py`: `open_to` | `test_runs.py` |
 | Which credential goes to the gateway? | `gateways/mcp.py`: `_gateway`; `identity/credentials.py`: `_gateway_key` | `test_chat.py`, `test_delegation.py` |
