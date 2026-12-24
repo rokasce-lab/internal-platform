@@ -10,10 +10,12 @@ import pytest
 from fastapi import Response
 from standins import World, call
 
-from agent_chat import db, manifests, runs
-from agent_chat.agents import _say_status, answer_text
-from agent_chat.messages import for_model
-from agent_chat.tracer import Tracer, error_text
+from agent_chat.core import db
+from agent_chat.core.messages import for_model
+from agent_chat.core.tracer import Tracer, error_text
+from agent_chat.gateways.mcp import _say_status
+from agent_chat.run import manifests, runs
+from agent_chat.run.agents import answer_text
 
 
 def question(text: str, id: str = "c1") -> dict[str, Any]:

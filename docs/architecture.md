@@ -8,7 +8,7 @@ What the server does, and what happens between a question and its answer. Who is
 
 One Python server ([`apps/agent-chat`](../apps/agent-chat), FastAPI) does everything: it signs people in, serves the
 pages, runs the agents and stores conversations and traces. The pages ([`apps/agent-chat-ui`](../apps/agent-chat-ui),
-React) are static files that it serves.
+React) are static files that it serves. How the server's code is laid out is under [Layers](#layers).
 
 ```mermaid
 flowchart LR
@@ -56,6 +56,105 @@ Left out to keep it readable: the domain agents call the nexos.ai models too, an
 | MCP gateway | the data tools of the domain agents | `MCP_*`, `API_GATEWAY_KEYS` |
 | Apps data agent | an agent hosted in nexos.ai, called over HTTP | `NEXOS_APPS_AGENT_ID`, `NEXOS_AGENT_API_KEY` |
 | business-context-service | a separate service, whose admin page is served here | `BUSINESS_CONTEXT_*` |
+
+## Layers
+
+The server's code, [`apps/agent-chat/src/agent_chat`](../apps/agent-chat/src/agent_chat), is one Python package with a
+folder per layer. A project's own workflows are not in it: they go in [`use_cases/`](../use_cases/README.md) at the top
+of the repo, one folder each.
+
+```mermaid
+flowchart TB
+  uc["use_cases/&lt;name&gt;<br/>a project's own workflows"]
+  subgraph pkg["agent_chat: the platform"]
+    main["main.py<br/>puts the app together"]
+    ep["entrypoints<br/>web chat, tool API, runs and workflows,<br/>sign-in, admin, the pages' files"]
+    run["run<br/>agent loop, orchestrator, chat turns,<br/>workflow runner, agents' files and prompts"]
+    ctx["context<br/>business-context pass-through"]
+    gw["gateways<br/>MCP gateway client, model gateway client"]
+    con["connectors<br/>none yet"]
+    id["identity<br/>sign-in, sessions, API keys,<br/>what the gateway is shown"]
+    core["core<br/>settings, database, traces, message format"]
+  end
+  main --> ep
+  main --> ctx
+  ep --> run
+  ep --> id
+  run --> gw
+  run --> id
+  run -.-> ctx
+  run -.-> con
+  gw --> id
+  ctx --> id
+  con -.-> id
+  id --> core
+  uc --> run
+  uc -.-> gw
+  uc -.-> con
+```
+
+An arrow means "imports". A dotted one is allowed and not used yet. Left out to keep it readable: every layer may
+import `core`, `entrypoints` may import every layer below it, and `main.py` may import them all. Nothing imports
+upwards: `core` imports no layer, and only `main.py` imports `entrypoints`.
+
+| Layer | What it owns | May import |
+|---|---|---|
+| `entrypoints` | where requests come in: the web chat and the tool API, the run and workflow endpoints, sign-in, conversations and traces, the admin endpoints, the pages' files | every other layer |
+| `run` | doing the work: the agent loop, the orchestrator and its turns, chat turns that outlive their requests, the workflow runner and its records, loading the use cases, and what the agents are (files, prompts, inventory) | `core`, `identity`, `context`, `gateways`, `connectors` |
+| `context` | the business context. For now the pass-through to business-context-service, route included | `core`, `identity` |
+| `gateways` | the clients of the MCP gateway and of the model gateway (nexos.ai: models and the agents hosted there) | `core`, `identity` |
+| `connectors` | clients for systems reached directly, not through a gateway. [None yet](../apps/agent-chat/src/agent_chat/connectors/README.md) | `core`, `identity` |
+| `identity` | who is asking and as whom the platform acts: sign-in, sessions, the allowlists, API keys, the token naming a person, the gateway key for whoever asks | `core` |
+| `core` | what every layer uses: settings, the database, traces, the format of stored and streamed messages | no layer |
+
+Each folder's `__init__.py` says the same. [`test_layers.py`](../apps/agent-chat/tests/test_layers.py) imports each
+layer's modules in a fresh interpreter and fails when that loads a layer it may not import. Two tangles are left,
+because undoing them is more than moving code:
+
+- `identity` and `gateways` name `run`'s agent definitions in a few signatures. Those imports are for type checking
+  only: the modules never load `run`.
+- `run/loop.py` still opens the connection to the model gateway itself; `gateways/model.py` makes the calls on it.
+
+A use case imports from the platform only what `agent_chat.run`, `agent_chat.gateways` and `agent_chat.connectors` name
+in their `__all__`. That is a convention, checked in review. The server imports the use cases when it starts: see
+[use_cases/](../use_cases/README.md).
+
+### Where the modules went
+
+The layers came from one flat package. Functions kept their names; the modules that held two layers' code were split.
+
+| Before, in `agent_chat/` | Now | What is in it |
+|---|---|---|
+| `main.py` | `main.py` | the app: security headers, startup and shutdown, the routers |
+| | `entrypoints/sign_in.py` | `/api/login`, its callback, `/api/logout` |
+| | `entrypoints/conversations.py` | `/api/conversations` and their traces |
+| | `entrypoints/admin.py` | `/api/agents`, `/api/prompts` |
+| | `entrypoints/pages.py` | `/login` and the pages' files (`UI_DIR`) |
+| `chat.py` | `entrypoints/chat.py` | the web chat's stream and the tool API |
+| `run_api.py` | `entrypoints/run_api.py` | reading and deleting runs, starting a workflow |
+| `oidc.py` | `identity/oidc.py` | sign-in at the provider |
+| `auth.py` | `identity/auth.py` | sessions, admins, API keys |
+| `delegation.py` | `identity/delegation.py` | the token naming a person to the gateway |
+| `agents.py` | `run/agents.py` | the orchestrator and one turn (`run_turn`) |
+| | `gateways/mcp.py` | the gateway connection and its tools (`_gateway`, `_say_status`, `NoAccess`), request ids |
+| | `gateways/model.py` | the call to a hosted agent (`_call_external`) |
+| | `identity/credentials.py` | `Asker`, and the gateway key for whoever asks (`_gateway_key`) |
+| `loop.py` | `run/loop.py` | one agent run (`run_agent`) |
+| | `gateways/model.py` | one model call (`_call_model`, `_arguments`), `Tool`, `Result` |
+| | `identity/credentials.py` | `NoDataAccess` |
+| `runs.py` | `run/runs.py` | chat turns that outlive their requests |
+| `workflows.py` | `run/workflows.py` | the workflow runner |
+| `manifests.py` | `run/manifests.py` | the agents' files |
+| `definitions.py` | `run/definitions.py` | the orchestrator's default prompt |
+| `prompts.py` | `run/prompts.py` | prompts and their versions |
+| `inventory.py` | `run/inventory.py` | the list of agents for Security |
+| `business_context.py` | `context/business_context.py` | the pass-through to business-context-service |
+| `settings.py` | `core/settings.py` | settings |
+| `db.py` | `core/db.py` | SQLite |
+| `tracer.py` | `core/tracer.py` | traces |
+| `messages.py` | `core/messages.py` | the format of stored and streamed messages |
+| new | `run/use_cases.py` | imports the use cases at startup (`USE_CASES_DIR`) |
+| new | `connectors/` | empty, with a README |
 
 ## Entry points
 
@@ -142,7 +241,7 @@ sequenceDiagram
 ### Turns outlive requests
 
 A proxy in the vibe environment cuts every request at about 15 seconds, and a turn can take minutes. So a chat turn runs
-apart from the request that started it ([`runs.py`](../apps/agent-chat/src/agent_chat/runs.py)):
+apart from the request that started it ([`runs.py`](../apps/agent-chat/src/agent_chat/run/runs.py)):
 
 - When the stream is cut, the page reconnects to `GET /api/chat/<id>/stream` and gets the whole turn again, then what is
   new. A finished turn can be replayed for 10 minutes.
@@ -152,7 +251,7 @@ apart from the request that started it ([`runs.py`](../apps/agent-chat/src/agent
 ## Traces
 
 Every turn is stored as a tree of spans, with full inputs and outputs
-([`tracer.py`](../apps/agent-chat/src/agent_chat/tracer.py)):
+([`tracer.py`](../apps/agent-chat/src/agent_chat/core/tracer.py)):
 
 ```
 agent: orchestrator
@@ -190,9 +289,10 @@ Turns from before this table existed have no run.
 ### The workflow runner
 
 A workflow is an ordered list of named async functions
-([`workflows.py`](../apps/agent-chat/src/agent_chat/workflows.py)). Each step gets the run's parameters and the results
+([`workflows.py`](../apps/agent-chat/src/agent_chat/run/workflows.py)). Each step gets the run's parameters and the results
 of the steps before it. [`example_workflow.py`](../apps/agent-chat/tests/example_workflow.py) is a small one from
-the tests. The server itself has no workflows yet: each must be passed to `workflows.register` before it starts.
+the tests. The server itself has no workflows yet. Each comes from a [use case](../use_cases/README.md): a folder in
+`use_cases/` that the server imports when it starts, and that passes its workflows to `register`.
 
 An admin may start any workflow. A program may start only those that have its key's name in `allowed_api_keys`, which is
 in lower case and empty unless the workflow says otherwise.
@@ -259,7 +359,7 @@ A program can't read runs. To see how far its run is, it can send the same reque
 Admins edit the agents' prompts at `/admin/prompts`. Every save, reset or restore adds a new version, and the newest one
 is in effect. A turn reads the prompts once, when it starts, and its trace records which versions it used.
 
-The agents' defaults are in their files in [`agents/`](../agents), and the orchestrator's is in `definitions.py`.
+The agents' defaults are in their files in [`agents/`](../agents), and the orchestrator's is in `run/definitions.py`.
 Changing a default reaches only prompts that have no saved version.
 
 ## Storage

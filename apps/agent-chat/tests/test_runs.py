@@ -11,8 +11,10 @@ from fastapi import Response
 from standins import ERRAND, World
 from test_chat import KEY, ask, question, slow_finance, wait_for, watch_until
 
-from agent_chat import db, run_api, workflows
-from agent_chat.workflows import GiveUp, RunsAs, Step, StepContext, Workflow
+from agent_chat.core import db
+from agent_chat.entrypoints import run_api
+from agent_chat.run import workflows
+from agent_chat.run.workflows import GiveUp, RunsAs, Step, StepContext, Workflow
 
 ROOT = RunsAs("person", "root@example.com", "id-of-root@example.com")
 

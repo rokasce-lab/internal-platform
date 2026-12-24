@@ -1,7 +1,7 @@
 # Configuration
 
 All settings are environment variables, read by
-[`settings.py`](../apps/agent-chat/src/agent_chat/settings.py). In deployment they are GitLab CI/CD variables; for local
+[`settings.py`](../apps/agent-chat/src/agent_chat/core/settings.py). In deployment they are GitLab CI/CD variables; for local
 runs, copy [`.env.example`](../apps/agent-chat/.env.example) to `.env.local`.
 
 - **Default** is what the code uses when the variable is unset or empty. Where `.env.example` suggests something else,
@@ -25,11 +25,13 @@ runs, copy [`.env.example`](../apps/agent-chat/.env.example) to `.env.local`.
 | `APP_URL` | the app's public address, used in the tool API's `traceUrl` and `pollUrl` | `https://internal-platform.internal.example` | no | `http://localhost:3000` |
 | `DATA_DIR` | the folder of the SQLite file | `./data`; `/data` in the image and `.env.example` | no | `/data` |
 | `AGENTS_DIR` | the folder with the [agents' files](agents.md), read at startup | `../../agents`, from where the server is started; `/app/agents` in the image | no | `/app/agents` |
+| `USE_CASES_DIR` | the folder with the [use cases](../use_cases/README.md), loaded at startup. A folder that isn't there means no use cases | `../../use_cases`, from where the server is started; `/app/use_cases` in the image | no | `/app/use_cases` |
 | `HOST` | the address to listen on | `0.0.0.0` | no | `127.0.0.1` |
 | `PORT` | the port to listen on | `3000` | no | `3000` |
 | `UI_DIR` | the folder of the built pages, read at startup | `/app/ui` | no | `../agent-chat-ui/dist` |
 
-`HOST`, `PORT` and `UI_DIR` aren't in `.env.example`, and `AGENTS_DIR` is only in a comment there; you rarely need them.
+`HOST`, `PORT` and `UI_DIR` aren't in `.env.example`, and `AGENTS_DIR` and `USE_CASES_DIR` are only in comments there;
+you rarely need them.
 
 ## Sign-in
 

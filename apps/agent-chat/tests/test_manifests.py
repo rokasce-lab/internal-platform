@@ -13,7 +13,8 @@ from conftest import sign_in
 from standins import World, call
 from test_chat import KEY, ask
 
-from agent_chat import manifests, settings
+from agent_chat.core import settings
+from agent_chat.run import manifests
 
 DOMAIN: dict[str, Any] = {
     "id": "crm",

@@ -23,8 +23,8 @@ The mode is `MCP_GATEWAY_CREDENTIAL`. In every case the platform's own trace rec
 ## Signing in
 
 Sign-in is OpenID Connect's authorization code flow, with PKCE, `state` and `nonce`. The provider is only
-configuration. The code is in [`oidc.py`](../apps/agent-chat/src/agent_chat/oidc.py) and
-[`auth.py`](../apps/agent-chat/src/agent_chat/auth.py).
+configuration. The code is in [`oidc.py`](../apps/agent-chat/src/agent_chat/identity/oidc.py) and
+[`auth.py`](../apps/agent-chat/src/agent_chat/identity/auth.py).
 
 ```mermaid
 sequenceDiagram
@@ -182,7 +182,7 @@ asked. The server doesn't start while an agent's key is missing.
 With `MCP_GATEWAY_CREDENTIAL=person-assertion`, the platform signs a short token (a JWT) that names the person, and
 sends it instead of the agent's key. The gateway can then apply that person's own rights. It is off by default, until
 the gateway supports it. The format is all in
-[`delegation.py`](../apps/agent-chat/src/agent_chat/delegation.py).
+[`delegation.py`](../apps/agent-chat/src/agent_chat/identity/delegation.py).
 
 ```mermaid
 sequenceDiagram

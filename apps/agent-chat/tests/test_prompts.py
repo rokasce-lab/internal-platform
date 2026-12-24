@@ -7,7 +7,8 @@ from conftest import sign_in
 from standins import World, call
 from test_chat import KEY, ask
 
-from agent_chat import db, prompts, settings
+from agent_chat.core import db, settings
+from agent_chat.run import prompts
 
 ORCHESTRATOR = "orchestrator.instructions"
 

@@ -16,7 +16,8 @@ Backend services are Python; only the pages are TypeScript.
 | Page | What it answers |
 |---|---|
 | [Agents](docs/agents.md) | what an agent's file says, how to add one, and the list of all of them for Security |
-| [Architecture](docs/architecture.md) | what the parts are, how a question becomes an answer, what is stored |
+| [Architecture](docs/architecture.md) | what the parts are, how the code is laid out in layers, how a question becomes an answer, what is stored |
+| [Use cases](use_cases/README.md) | where a project's own workflows go, what they may import, and how the server finds them |
 | [Identity](docs/identity.md) | who may sign in and ask, and who the gateway sees |
 | [Configuration](docs/configuration.md) | every setting, the signing key, registering at a sign-in provider |
 | [Operations](docs/operations.md) | running, testing, the first run against real systems, joining traces to the gateway's log |
@@ -66,24 +67,55 @@ Chat page (React, AI SDK's useChat)
 Models: nexos.ai, one model for every agent, unless its file names another.
 ```
 
+The server's code is in layers, one folder each, and a project's own workflows go in [`use_cases/`](use_cases/README.md),
+one folder per use case, which changes nothing in the server. The picture, what each layer may import, and where each
+module of the earlier flat package went are in [architecture](docs/architecture.md#layers).
+
+```
+agents/                    the agents' files, one each
+use_cases/                 one folder per use case (none yet)
+apps/agent-chat/src/agent_chat/
+├── main.py                the app, put together
+├── entrypoints/           where requests come in
+├── identity/              who is asking, and as whom the platform acts
+├── run/                   doing the work
+├── context/               the business context
+├── gateways/              the MCP gateway and the model gateway
+├── connectors/            systems reached directly (none yet)
+└── core/                  settings, database, traces
+```
+
 | In `apps/agent-chat/src/agent_chat` | |
 |---|---|
-| `oidc.py`, `auth.py` | sign-in at the OpenID Connect provider; the session cookie and programs' API keys |
-| `main.py` | the app: sign-in, conversations, traces, the pages' files |
+| `main.py` | the app: security headers, startup and shutdown, the routers |
+| **`entrypoints/`** | |
 | `chat.py` | asking a question: the page's stream and the tool API |
+| `run_api.py` | reading and deleting the records of runs, starting a workflow |
+| `sign_in.py`, `conversations.py`, `admin.py`, `pages.py` | signing in and out; conversations and traces; the list of agents and the prompts, for admins; the pages' files |
+| **`identity/`** | |
+| `oidc.py`, `auth.py` | sign-in at the OpenID Connect provider; the session cookie and programs' API keys |
+| `delegation.py` | the signed assertion that names the person to the MCP gateway |
+| `credentials.py` | which gateway key whoever asks gets |
+| **`run/`** | |
+| `agents.py` | one turn: the orchestrator calling the domain agents and the external one |
+| `loop.py` | one agent run: model call, tool calls, repeat |
 | `runs.py` | chat turns that go on when the request is cut |
 | `workflows.py` | fixed jobs of several steps, resumed after a restart |
-| `run_api.py` | reading and deleting the records of runs, starting a workflow |
+| `use_cases.py` | imports the use cases in [`use_cases/`](use_cases/README.md) when the server starts |
 | `manifests.py` | loads and checks the agents' files in [`agents/`](agents): default prompts, gateway accounts, allowed tools |
 | `inventory.py` | the list of every agent, for admins and `INVENTORY_READERS` at `/api/agents` |
 | `definitions.py` | the orchestrator's default prompt |
 | `prompts.py` | the prompts as admins edited them at `/admin/prompts`, with versions |
-| `agents.py` | one turn: the orchestrator calling the domain agents and the external one |
-| `delegation.py` | the signed assertion that names the person to the MCP gateway |
-| `loop.py` | one agent run: model call, tool calls, repeat |
+| **`context/`** | |
+| `business_context.py` | the pass-through to business-context-service |
+| **`gateways/`** | |
+| `mcp.py` | the connection to the MCP gateway and the tools an agent may use there |
+| `model.py` | one model call through nexos.ai, and the call to an agent hosted there |
+| **`connectors/`** | clients for systems reached directly; none yet |
+| **`core/`** | |
+| `settings.py` | every setting, from environment variables |
 | `messages.py` | the chat page's message format (the AI SDK's UI messages and stream) |
 | `tracer.py`, `db.py` | traces, conversations and runs in SQLite |
-| `business_context.py` | the pass-through to business-context-service |
 
 - **Sign-in:** at an OpenID Connect provider, for people on an allowlist in this app; with no allowlist set, nobody can sign in. Sessions last 12 hours. See [identity](docs/identity.md#signing-in).
 - **Data access:** the agents reach the MCP gateway with service accounts by default. Naming the person to the gateway instead is optional and off by default. See [gateway credentials](docs/identity.md#gateway-credentials).
@@ -94,6 +126,7 @@ Models: nexos.ai, one model for every agent, unless its file names another.
 - **Agents:** one reviewed file each in [`agents/`](agents). A mistake in one, or a missing key, stops the server at startup. See [agents](docs/agents.md).
   - *Migrating:* the `MCP_TOOL_PREFIX_*` variables are gone. If an environment set another prefix, [move it into the agent's file](docs/agents.md#migrating-from-mcp_tool_prefix_) before deploying.
 - **Runs:** every chat turn and workflow run is recorded with who it ran as, how it ended and what it used. Workflow runs also have their steps, and go on after a restart. See [runs and workflows](docs/architecture.md#runs-and-workflows).
+- **Use cases:** a project's workflows live in their own folder in [`use_cases/`](use_cases/README.md), which the server imports at startup. There are none yet.
 - **Prompts:** admins edit them at `/admin/prompts`, with versions. See [prompt versions](docs/architecture.md#prompt-versions).
 - **One pod only:** running turns are kept in memory. See [limits](docs/architecture.md#limits-of-the-current-deployment).
 
@@ -117,7 +150,7 @@ pnpm test && pnpm typecheck
 ### Not yet confirmed
 
 - **Sign-in provider:** sign-in is tested against a stand-in only. Check on the first run that the real provider gives `email` and `email_verified`, in the ID token or at its UserInfo endpoint; the log says why a sign-in was refused.
-- **nexos apps-data agent:** [`agents.py`](apps/agent-chat/src/agent_chat/agents.py) calls it on the chat completions endpoint with the agent id as `model` and an agent-scope key in `X-Api-Key`, the same call legal-monitor makes. Not yet tried against the real agent.
+- **nexos apps-data agent:** [`model.py`](apps/agent-chat/src/agent_chat/gateways/model.py) calls it on the chat completions endpoint with the agent id as `model` and an agent-scope key in `X-Api-Key`, the same call legal-monitor makes. Not yet tried against the real agent.
 - **Request ids:** that the gateway passes `X-Request-Id` on unchanged to the servers that write the usage log. The tests only check what this server sends.
 - **Person assertions:** tested against a stand-in only. To agree with the gateway's owners: the claims and `act`'s shape; that one `jti` may come with many requests; that a session goes on when its assertion is replaced by a newer one for the same person; how they get the public key; how much clock difference they allow.
 - **ToolHive handshake:** the MCP client skips the newer protocol discovery and starts with `initialize`. Check against the gateway on the first run.

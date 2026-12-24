@@ -29,6 +29,7 @@ RUN uv sync --frozen --no-dev --no-editable
 FROM build AS test
 COPY apps/agent-chat/ ./
 COPY agents /agents
+COPY use_cases /use_cases
 ENV AGENTS_DIR=/agents
 RUN uv sync --frozen && uv run --frozen pytest -q && touch /tests-passed
 
@@ -37,8 +38,9 @@ COPY --from=test /tests-passed /tests-passed
 COPY --from=build /app/.venv /app/.venv
 COPY --from=pages /pages/dist /app/ui
 COPY agents /app/agents
+COPY use_cases /app/use_cases
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 PORT=3000 DATA_DIR=/data UI_DIR=/app/ui \
-    AGENTS_DIR=/app/agents
+    AGENTS_DIR=/app/agents USE_CASES_DIR=/app/use_cases
 # Runs as root so it can write the /data volume, whose ownership the vibe
 # environment decides.
 RUN mkdir -p /data

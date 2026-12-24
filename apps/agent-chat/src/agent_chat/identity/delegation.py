@@ -15,7 +15,7 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ec import SECP256R1, EllipticCurvePrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
-from . import settings
+from ..core import settings
 from .oidc import Person
 
 LIFETIME_S = 5 * 60  # the longest the gateway is to accept

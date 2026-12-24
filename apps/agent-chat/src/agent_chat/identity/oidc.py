@@ -15,7 +15,7 @@ from urllib.parse import quote, urlencode
 import httpx
 import jwt
 
-from . import settings
+from ..core import settings
 
 # Signatures made with a private key only: "none", or HS256 with the public key as the secret, never counts.
 ALGORITHMS = ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"]

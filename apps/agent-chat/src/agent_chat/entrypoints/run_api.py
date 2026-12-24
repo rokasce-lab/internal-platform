@@ -5,8 +5,10 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import auth, db, oidc, settings, workflows
-from .workflows import RunsAs
+from ..core import db, settings
+from ..identity import auth, oidc
+from ..run import workflows
+from ..run.workflows import RunsAs
 
 router = APIRouter()
 

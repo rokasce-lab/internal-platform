@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 import yaml
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
-from . import settings
+from ..core import settings
 
 EntryPoint = Literal["web_chat", "tool_api"]
 

@@ -8,7 +8,8 @@ turn's trace says which versions it used.
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
-from . import db, manifests
+from ..core import db
+from . import manifests
 from .definitions import ORCHESTRATOR_PROMPT
 from .manifests import DomainAgent
 

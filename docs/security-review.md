@@ -7,12 +7,12 @@ and [agents.md](agents.md).
 
 | Area | Before | Now | Code |
 |---|---|---|---|
-| Sign-in | a list of passwords in the app | OpenID Connect, plus an allowlist in the app | `oidc.py`, `auth.py` |
-| Tool API's data access | borrowed the agents' service accounts | each API key has its own gateway account, or no data | `agents.py` |
-| Naming the person to the gateway | not possible | optional signed token per person, **off by default** | `delegation.py` |
-| Tracing gateway calls | no shared id | `X-Request-Id` on every gateway request | `agents.py` |
-| What the agents are | defined in the code | one reviewed file each in `agents/`, checked at startup | `manifests.py` |
-| Record of runs | only traces of chat turns | every turn and workflow run, with who it ran as | `db.py`, `workflows.py`, `run_api.py` |
+| Sign-in | a list of passwords in the app | OpenID Connect, plus an allowlist in the app | `identity/oidc.py`, `identity/auth.py` |
+| Tool API's data access | borrowed the agents' service accounts | each API key has its own gateway account, or no data | `identity/credentials.py` |
+| Naming the person to the gateway | not possible | optional signed token per person, **off by default** | `identity/delegation.py` |
+| Tracing gateway calls | no shared id | `X-Request-Id` on every gateway request | `gateways/mcp.py` |
+| What the agents are | defined in the code | one reviewed file each in `agents/`, checked at startup | `run/manifests.py` |
+| Record of runs | only traces of chat turns | every turn and workflow run, with who it ran as | `core/db.py`, `run/workflows.py`, `entrypoints/run_api.py` |
 
 ## The list of agents
 
@@ -31,6 +31,8 @@ get no other admin right: put reviewers there. The fields, and what the list can
   session also gets that person's rights at the gateway.
 - **The platform's process holds every credential.** Someone who can run code in the pod, or read its environment, has
   all of the keys above and the stored traces.
+- **A use case is code in that process.** Every folder in [`use_cases/`](../use_cases/README.md) is imported when the
+  server starts, and runs with all of its rights. There are none yet; review one like the platform's own code.
 - **The sign-in provider is trusted for `sub`, `email` and `email_verified`.** The allowlist and admin rights go by
   email.
 - **Admins see everything.** People in `ADMIN_EMAILS` can read every conversation, trace and run, including data they
@@ -82,18 +84,18 @@ systems accept it.
 
 | Question | Code | Tests |
 |---|---|---|
-| Can a bad ID token get in? | `oidc.py`: `finish`, `_checked`, `_person` | `test_sign_in.py` |
-| Can a session be forged or outlive the allowlist? | `auth.py`: `_kept`, `current_user` | `test_sign_in.py` |
-| Can another site make a change with someone's cookie? | `auth.py`: `own_pages_only` | `test_sign_in.py` |
-| Can someone reach another person's conversation? | `main.py`: `_visible`; `chat.py`: `chat`, `_run_of` | `test_sign_in.py`, `test_chat.py` |
-| Can someone read another person's run, or start a workflow without the right to? | `run_api.py`: `read_run`, `_starter`; `workflows.py`: `open_to` | `test_runs.py` |
-| Who can delete a run? | `run_api.py`: `delete_run` | `test_runs.py` |
-| Does a run go on after its owner lost access? | `run_api.py`: `may_still_run`; `workflows.py`: `open_to` | `test_runs.py` |
-| Which credential goes to the gateway? | `agents.py`: `_gateway` | `test_chat.py`, `test_delegation.py` |
-| What does the per-person token say? | `delegation.py`: `_mint` | `test_delegation.py` |
-| Can a bad or unreviewed agent be loaded? | `manifests.py`: `_load`, `_read` | `test_manifests.py` |
-| Who sees the list of agents, and does it hide secrets? | `main.py`: `_inventory_reader`; `inventory.py` | `test_manifests.py` |
-| Can a credential leak into a trace? | `agents.py`: `_say_status` | `test_chat.py`, `test_delegation.py` |
+| Can a bad ID token get in? | `identity/oidc.py`: `finish`, `_checked`, `_person` | `test_sign_in.py` |
+| Can a session be forged or outlive the allowlist? | `identity/auth.py`: `_kept`, `current_user` | `test_sign_in.py` |
+| Can another site make a change with someone's cookie? | `identity/auth.py`: `own_pages_only` | `test_sign_in.py` |
+| Can someone reach another person's conversation? | `entrypoints/conversations.py`: `_visible`; `entrypoints/chat.py`: `chat`, `_run_of` | `test_sign_in.py`, `test_chat.py` |
+| Can someone read another person's run, or start a workflow without the right to? | `entrypoints/run_api.py`: `read_run`, `_starter`; `run/workflows.py`: `open_to` | `test_runs.py` |
+| Who can delete a run? | `entrypoints/run_api.py`: `delete_run` | `test_runs.py` |
+| Does a run go on after its owner lost access? | `entrypoints/run_api.py`: `may_still_run`; `run/workflows.py`: `open_to` | `test_runs.py` |
+| Which credential goes to the gateway? | `gateways/mcp.py`: `_gateway`; `identity/credentials.py`: `_gateway_key` | `test_chat.py`, `test_delegation.py` |
+| What does the per-person token say? | `identity/delegation.py`: `_mint` | `test_delegation.py` |
+| Can a bad or unreviewed agent be loaded? | `run/manifests.py`: `_load`, `_read` | `test_manifests.py` |
+| Who sees the list of agents, and does it hide secrets? | `entrypoints/admin.py`: `_inventory_reader`; `run/inventory.py` | `test_manifests.py` |
+| Can a credential leak into a trace? | `gateways/mcp.py`: `_say_status` | `test_chat.py`, `test_delegation.py` |
 
-The code is in [`apps/agent-chat/src/agent_chat`](../apps/agent-chat/src/agent_chat) and the tests in
-[`apps/agent-chat/tests`](../apps/agent-chat/tests).
+The code is in [`apps/agent-chat/src/agent_chat`](../apps/agent-chat/src/agent_chat), one folder per
+[layer](architecture.md#layers), and the tests in [`apps/agent-chat/tests`](../apps/agent-chat/tests).

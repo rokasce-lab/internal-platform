@@ -11,8 +11,8 @@ traces as failed on startup). Workflow runs (workflows.py) are background tasks 
 import asyncio
 from collections.abc import AsyncGenerator, Coroutine
 
-from .messages import STREAM_END, Chunk, sse
-from .tracer import Tracer
+from ..core.messages import STREAM_END, Chunk, sse
+from ..core.tracer import Tracer
 
 KEEP_FINISHED_S = 10 * 60
 KEEP_ALIVE_S = 5.0  # comments that stop idle-connection timeouts while an agent works without output
