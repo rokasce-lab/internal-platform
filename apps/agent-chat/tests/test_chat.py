@@ -344,7 +344,7 @@ def test_a_gateway_refusal_says_its_status(ana: httpx.Client, world: World, stat
 
 def test_a_refusal_of_a_request_without_a_credential_says_its_status(world: World) -> None:
     async def scenario() -> None:
-        check = _say_status(manifests.agents()[0], None)
+        check = _say_status(manifests.agents()[0].label, None)
         refusal = httpx2.MockTransport(lambda request: httpx2.Response(401, text="sign in first"))
         async with httpx2.AsyncClient(transport=refusal, event_hooks={"response": [check]}) as client:
             await client.get("http://gateway.test/mcp")

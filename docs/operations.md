@@ -108,6 +108,13 @@ Everything was tested against stand-ins only. Go through this in a test environm
 - [ ] A call with each key works, and the gateway's log shows that program's service account.
 - [ ] A long run returns `202`, and its `pollUrl` can be reached by the caller.
 
+**A workflow that calls gateway tools**
+- [ ] A run gets a tool's result, and the gateway's log shows the workflow's service account, or without a service
+  identity that of the program that started it.
+- [ ] The gateway accepts a session per tool call, and the calls of a whole run stay under its limit per key.
+- [ ] A tool that the service account isn't offered fails the step with a message that says so.
+- [ ] `GET /api/runs/<id>?trace=true` shows the call, and its span's id is the usage log's `request_id`.
+
 **Other systems, if used**
 - [ ] The apps data agent answers. This call has never been tried against the real agent.
 - [ ] The business context page opens for one of the service's admins.
@@ -141,6 +148,8 @@ flowchart LR
 
 - A **tool call** carries its own span's id.
 - **Everything else** on the connection (handshake, tool list, closing) carries the agent span's id.
+- A **tool call from a workflow's step** has a connection of its own, and every request on it carries the id of the
+  call's span, which is a row of `step_spans`.
 
 From a usage-log row to the question behind it:
 
@@ -163,9 +172,18 @@ python -m sqlite3 /data/agent-chat.sqlite "
 
 The conversation id is the last part of the `/c/<id>` or `/debug/<id>` address.
 
+From a usage-log row to the workflow run behind it, when the first query finds nothing:
+
+```bash
+python -m sqlite3 /data/agent-chat.sqlite "
+  SELECT r.id, r.name, r.runs_as, st.name, st.attempt, s.name, s.status, datetime(s.started_at / 1000, 'unixepoch')
+  FROM step_spans s JOIN steps st ON st.id = s.step_id JOIN runs r ON r.id = st.run_id
+  WHERE s.id = '<request_id>'"
+```
+
 Tool lists and tool calls also carry W3C trace context: `traceparent` in the MCP request's `_meta`. Its trace id is the
-turn's id without dashes, and its parent id is the first 16 hex digits of the span's id. The span's attributes have both
-values, as `requestId` and `traceparent`.
+turn's id without dashes, or the run's for a workflow's step, and its parent id is the first 16 hex digits of the span's
+id. The span's attributes have both values, as `requestId` and `traceparent`.
 
 It isn't confirmed that the gateway writes the header to its usage log unchanged. The tests check only what this server
 sends.
@@ -173,7 +191,8 @@ sends.
 ## Looking at runs
 
 There is no page for runs yet. An admin can open `/api/runs` in the browser, with `?kind=workflow&status=failed` for
-example, and `/api/runs/<id>` for one run with its steps. Or on the server:
+example, and `/api/runs/<id>` for one run with its steps. `/api/runs/<id>?trace=true` adds, to each attempt at a step,
+the model and gateway tool calls it made, with what was sent and what came back. Or on the server:
 
 ```bash
 python -m sqlite3 /data/agent-chat.sqlite "
@@ -195,7 +214,7 @@ for the rows that are there. Nothing has to be done by hand, and no row is lost:
 |---|---|
 | See why a turn failed | `/debug`, then the conversation. Admins see everyone's. |
 | Delete someone's data | Delete their conversations, which also deletes the traces and the turns' runs. There is no bulk delete. Workflow runs are deleted one by one: see below. |
-| Delete a workflow run | As an admin, once it is over: `DELETE /api/runs/<id>`, which takes its steps along. There is no page for it yet; in the browser's console on one of the platform's pages: `await fetch('/api/runs/<id>', { method: 'DELETE' })`. Its idempotency key can then start a new run. |
+| Delete a workflow run | As an admin, once it is over: `DELETE /api/runs/<id>`, which takes its steps and the record of their calls along. There is no page for it yet; in the browser's console on one of the platform's pages: `await fetch('/api/runs/<id>', { method: 'DELETE' })`. Its idempotency key can then start a new run. |
 | Start a workflow | `POST /api/workflows/<name>/runs` with an API key that the workflow names in `allowed_api_keys`, then `GET /api/runs/<id>` with the same key for the result: see [endpoints](architecture.md#endpoints). An admin, or a person the workflow names in `allowed_people`, starts one from the platform's own pages: there is no page for it yet, so in the browser's console, `await fetch('/api/workflows/<name>/runs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })`. |
 | Give a workflow a service identity | Have the gateway's owners issue an account for the workflow, with only its tools. Declare the identity in the use case, set the variable it names to the account's key, and deploy: see [adding a use case](adding-a-use-case.md#4-decide-who-may-start-it-and-what-it-runs-as). |
 | List every workflow, with what it runs as and who may start it | `GET /api/workflows` as an admin or one of `INVENTORY_READERS`: see [the inventory](agents.md#workflows). |
@@ -203,6 +222,7 @@ for the rows that are there. Nothing has to be done by hand, and no row is lost:
 | Let a program start the partnerships news | Add its key's name to `PARTNERSHIPS_NEWS_API_KEYS` and restart: see [the use case's settings](../use_cases/partnerships_news/README.md#settings). |
 | Sign everyone out | Change `SESSION_SECRET` and restart. |
 | Add a program to the tool API | Give it a gateway service account, then add its name to both `API_KEYS` and `API_GATEWAY_KEYS`. |
+| Let a program's workflow runs call gateway tools | The same service account and `API_GATEWAY_KEYS` entry: at the gateway, grant it the tools that the workflow's steps call. |
 | Add or change an agent | Edit its file in `agents/`, and set its variables before deploying: see [agents.md](agents.md#add-an-agent). |
 | List every agent, with its owner, tools and model | `GET /api/agents` as an admin or one of `INVENTORY_READERS`: see [the inventory](agents.md#the-inventory). |
 | The server doesn't start: "The agents can't be loaded" | The log names each file and field: see [what is checked](agents.md#what-is-checked-at-startup). |

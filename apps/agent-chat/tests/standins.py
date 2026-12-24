@@ -55,6 +55,20 @@ def find(customer: str) -> str:
     return "customers: 3"
 
 
+@gateway.tool(name="crm_lookup")
+def lookup(customer: str) -> dict[str, Any]:
+    """Looks a customer up: a tool for workflows, with a structured result."""
+    if customer == "nobody":
+        raise ToolError("no such customer")
+    return {"customer": customer, "open_deals": 3}
+
+
+@gateway.tool(name="crm_note", structured_output=False)
+def note(customer: str, text: str) -> str:
+    """Adds a note to a customer: a tool whose result is only text."""
+    return f"noted for {customer}"
+
+
 def call(name: str, **arguments: Any) -> dict[str, Any]:
     return {"name": name, "arguments": json.dumps(arguments)}
 

@@ -2,7 +2,8 @@
 
 A workflow is an ordered list of named async functions. Each gets the run's parameters and the results of the steps before
 it, and returns something JSON can hold. What a step returned is stored before the next one starts, so a run that a
-restart cut short goes on from its first unfinished step.
+restart cut short goes on from its first unfinished step. The model and gateway tool calls that a step makes through the
+platform are recorded with the attempt that made them.
 
 That step then runs again, and so does one that is retried: a step with an effect elsewhere (an email, a CRM record) should
 send its idempotency key along, or look for the effect first. A step that does many things of one kind can have each
@@ -30,9 +31,10 @@ from typing import Any, Literal
 from ..context.workflow_settings import Loaded, Settings, SettingsError, load
 from ..core import db, settings
 from ..core.messages import clean
-from ..core.tracer import error_text
+from ..core.tracer import error_text, step_attempt
+from ..gateways import mcp
 from ..identity import auth
-from ..identity.credentials import RunsAs, ServiceIdentity, StartedBy
+from ..identity.credentials import NoDataAccess, RunsAs, ServiceIdentity, StartedBy
 from . import manifests, runs
 from .manifests import DomainAgent
 
@@ -64,6 +66,20 @@ class StepContext:
     def add_usage(self, input_tokens: int = 0, output_tokens: int = 0) -> None:
         """Adds to the run's totals at once, so what a failed attempt used counts too."""
         db.add_usage(self.run_id, input_tokens, output_tokens)
+
+    async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+        """Calls a tool of the MCP gateway, which is how a step reaches any system but a model. The gateway is shown
+        the credential of what the run runs as, and decides what that identity may use. Returns the tool's structured
+        result where it gives one, else its text. The call is recorded with this attempt.
+
+        A tool that says it failed raises ToolError (agent_chat.gateways). Whether that is about this one call or about
+        the service is the step's to say: caught, the step goes on; left alone, it fails the attempt like any error, and
+        so does a gateway that can't be reached. GiveUp when what the run runs as has no credential for the gateway:
+        nobody else's is used instead."""
+        try:
+            return await mcp.call_tool(self.runs_as, name, arguments or {})
+        except NoDataAccess as error:
+            raise GiveUp(str(error)) from None
 
     async def once(self, item: str, make: Callable[[], Awaitable[Any]]) -> Any:
         """For a step that does many things of one kind, such as a model call per article: what `make` returned for
@@ -285,7 +301,8 @@ async def _do(
         limit = asyncio.timeout(step.timeout_s)
         try:
             async with limit:
-                result = await step.run(context)
+                with step_attempt(run["id"], id):
+                    result = await step.run(context)
             output = _as_json(result, "The step's result")
         except (Exception, asyncio.CancelledError) as error:
             # The server is stopping, whatever error the step made of that. Otherwise something the step waited for was

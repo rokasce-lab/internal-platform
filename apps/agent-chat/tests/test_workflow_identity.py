@@ -22,7 +22,7 @@ from agent_chat.entrypoints import run_api
 from agent_chat.identity import auth
 from agent_chat.identity.credentials import NoDataAccess, _gateway_key
 from agent_chat.run import manifests, use_cases, workflows
-from agent_chat.run.workflows import RunsAs, ServiceIdentity, StartedBy, StepContext, Workflow
+from agent_chat.run.workflows import RunsAs, ServiceIdentity, StartedBy, Workflow
 
 EVALS = StartedBy("api_key", "evals")
 ANA = StartedBy("person", "ana@example.com", "id-of-ana@example.com")  # no admin
@@ -201,24 +201,23 @@ def test_a_service_identity_without_a_key_gets_no_other(
 def test_a_step_gets_the_key_of_its_runs_service_identity_and_nothing_records_it(
     world: World, unattended: Workflow, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """As the platform's tool call for a step will: by the run's identity, for a run that an admin, a program or a
-    listed person started."""
-    seen: list[str] = []
-
-    def fetch(context: StepContext) -> str:
-        seen.append(_gateway_key(context.runs_as))
-        return "fetched"
-
-    world.errand["fetch"] = fetch
+    """The gateway is shown it for a step's tool call, for a run that an admin, a program or a listed person started."""
+    world.errand["fetch"] = lambda context: context.call_tool("crm_lookup", {"customer": "acme"})
     with caplog.at_level(logging.DEBUG):
         finished = [carry_out(started_by=starter) for starter in (ROOT, EVALS, ANA)]
+        calls = [asked for asked in world.gateway_requests if asked["body"].get("method") == "tools/call"]
+        shown = {asked["headers"]["authorization"] for asked in world.gateway_requests}
+        world.gateway_requests.clear()
         monkeypatch.delenv(ERRAND_SERVICE.key_env)
         without = carry_out()
-    assert seen == [ERRAND_KEY] * 3
+    assert [run["status"] for run in finished] == ["succeeded"] * 3
+    assert len(calls) == 3
+    assert shown == {f"Bearer {ERRAND_KEY}"}  # not the program's that started one of them, nor an agent's
+    assert world.gateway_requests == []
     assert without["error"] == (
-        'fetch: NoDataAccess: The service identity "errand-runner" has no gateway key configured (ERRAND_GATEWAY_KEY).'
+        'fetch: GiveUp: The service identity "errand-runner" has no gateway key configured (ERRAND_GATEWAY_KEY).'
     )
-    recorded = [db.get_run(run["id"]) for run in (*finished, without)]
+    recorded = [db.get_run(run["id"], spans=True) for run in (*finished, without)]
     assert ERRAND_KEY not in f"{recorded} {world.errand_steps} {caplog.text} {db._run('SELECT * FROM runs')}"
 
 

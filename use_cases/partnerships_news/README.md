@@ -275,7 +275,9 @@ It is the only source. The tests have one of their own, which finds the articles
   addresses by hand, and name only a model that searches in `PARTNERSHIPS_NEWS_SEARCH_MODEL`.
 - **The model in the tests is a stand-in**: the tests' server answers the classification calls. How well a real
   model scores articles has not been measured.
-- **These model calls have no trace.** Traces belong to chat turns. A run records only how many tokens it used.
+- **These model calls are recorded in full.** Each search and each classification is a span of the attempt that made
+  it, with the messages and the reply: `GET /api/runs/<id>?trace=true`, for the program that started the run and for
+  admins. They stay until the run is deleted.
 
 ## Limits
 

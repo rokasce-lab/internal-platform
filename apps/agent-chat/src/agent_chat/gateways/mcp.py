@@ -1,5 +1,6 @@
 """The MCP gateway's client: one connection for each run of an agent, the gateway tools that agent may use, and the ids
-that join a trace to the gateway's usage log.
+that join a trace to the gateway's usage log. Also one call of a gateway tool for a workflow's step (`call_tool`), which
+a use case gets as StepContext.call_tool.
 
 The app reaches the gateway with service accounts (G32, G34), or names the person to it (identity/delegation.py).
 """
@@ -15,9 +16,9 @@ from mcp.client.streamable_http import create_mcp_http_client, streamable_http_c
 from mcp.types import RequestParamsMeta
 
 from ..core import settings
-from ..core.tracer import Span, Tracer
+from ..core.tracer import Span, StepTracer, Tracer, current_step, first_error
 from ..identity import auth, delegation
-from ..identity.credentials import Asker, _gateway_key
+from ..identity.credentials import Asker, RunsAs, _gateway_key
 from ..identity.oidc import Person
 from .model import Tool
 
@@ -29,8 +30,14 @@ class NoAccess(Exception):
     """The gateway refused the person an agent works for."""
 
 
-def _say_status(agent: DomainAgent, person: Person | None) -> Callable[[httpx2.Response], Awaitable[None]]:
-    """The MCP client's own errors leave the status out, and a wrong key would look like an outage."""
+class ToolError(Exception):
+    """A gateway tool said that the call failed: this is what it said. Raised to a workflow's step, which may go on
+    without the answer."""
+
+
+def _say_status(label: str, person: Person | None) -> Callable[[httpx2.Response], Awaitable[None]]:
+    """The MCP client's own errors leave the status out, and a wrong key would look like an outage. `label` is whose
+    credential the gateway was shown: an agent's label, or the like for a run."""
 
     async def check(response: httpx2.Response) -> None:
         if response.status_code not in (401, 403) and response.status_code < 500:
@@ -44,11 +51,11 @@ def _say_status(agent: DomainAgent, person: Person | None) -> Callable[[httpx2.R
         said = f"HTTP {response.status_code}: {said[:500]}"
         if response.status_code == 401:
             raise RuntimeError(
-                f"The platform's credential for the {agent.label} was not accepted. This is a fault of the platform, "
+                f"The platform's credential for the {label} was not accepted. This is a fault of the platform, "
                 f"not of anyone's access rights: MCP gateway: {said}"
             )
         if response.status_code == 403 and person:
-            raise NoAccess(f"The person who asked has no access through the {agent.label}: MCP gateway: {said}")
+            raise NoAccess(f"The person who asked has no access through the {label}: MCP gateway: {said}")
         raise RuntimeError(f"MCP gateway: {said}")
 
     return check
@@ -65,7 +72,7 @@ async def _name_the_call(request: httpx2.Request) -> None:
         request.headers[REQUEST_ID] = span_id
 
 
-def _trace_context(tracer: Tracer, span: Span) -> RequestParamsMeta:
+def _trace_context(tracer: Tracer | StepTracer, span: Span) -> RequestParamsMeta:
     """The `_meta` for a gateway request made for this span. Also records on the span what the request is sent with."""
     traceparent = tracer.traceparent(span)
     span.attrs |= {"requestId": span.id, "traceparent": traceparent}
@@ -94,7 +101,7 @@ async def _gateway(agent: DomainAgent, asker: Asker, tracer: Tracer, agent_span:
     url = settings.optional("MCP_GATEWAY_URL", "https://mcp.internal.example/mcp")
     prefix = agent.gateway.tool_prefix
     http = create_mcp_http_client(headers=headers, auth=assertion)
-    http.event_hooks = {"request": [_name_the_call], "response": [_say_status(agent, person)]}
+    http.event_hooks = {"request": [_name_the_call], "response": [_say_status(agent.label, person)]}
     meta = _trace_context(tracer, agent_span)
     async with (
         http,
@@ -123,6 +130,50 @@ async def _gateway(agent: DomainAgent, asker: Asker, tracer: Tracer, agent_span:
         yield tools
 
 
+def _texts(result: dict[str, Any]) -> str:
+    return "\n".join(block["text"] for block in result.get("content", []) if block["type"] == "text")
+
+
 def _tool_text(result: dict[str, Any]) -> str:
-    texts = [block["text"] for block in result.get("content", []) if block["type"] == "text"]
-    return "\n".join(texts) or "The tool returned no text."
+    return _texts(result) or "The tool returned no text."
+
+
+async def call_tool(runs_as: RunsAs, name: str, arguments: dict[str, Any]) -> Any:
+    """One call of a gateway tool for the attempt at a workflow's step that this is called in, recorded as a span of
+    that attempt. Returns the tool's structured result where it gives one, else its text.
+
+    The gateway is shown the key of what the run runs as, and no other: without one, NoDataAccess, before anything
+    is sent. A run that runs as a person has none, as the token that names a person (identity/delegation.py) is made
+    for an agent's run.
+
+    Each call has a connection of its own: a step may call tools from several tasks at once, and the MCP client must
+    be left by the task that entered it. So every request of the call, handshake and goodbye included, carries the id
+    of the call's span, and the call itself the span's trace context, as an agent's tool call does.
+
+    ToolError when the tool says that it failed. Anything else that goes wrong is raised as the client raises it, taken
+    out of the group the client puts it in.
+    """
+    step = current_step()
+    if not step:
+        raise RuntimeError("A gateway tool is called from a workflow's step, while the workflow runner runs it.")
+    key = _gateway_key(runs_as)
+    with step.span("tool", name, arguments, gatewayCredential="service-key") as span:
+        http = create_mcp_http_client(headers={REQUEST_ID: span.id, "Authorization": f"Bearer {key}"})
+        http.event_hooks = {"response": [_say_status("run's identity", None)]}
+        url = settings.optional("MCP_GATEWAY_URL", "https://mcp.internal.example/mcp")
+        meta = _trace_context(step, span)
+        try:
+            async with (
+                http,
+                # As for an agent: the older handshake, and a result is an answer whatever its tool's output schema.
+                Client(
+                    streamable_http_client(url, http_client=http), mode="legacy", validate_tool_results=False
+                ) as client,
+            ):
+                result = await client.call_tool(name, arguments, meta=meta)
+        except BaseExceptionGroup as group:
+            raise first_error(group) from None
+        span.output = result.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if result.is_error:
+            raise ToolError(_texts(span.output) or f"The tool {name} said that it failed, and not why.")
+    return _texts(span.output) if result.structured_content is None else result.structured_content

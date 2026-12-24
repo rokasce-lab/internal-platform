@@ -15,6 +15,8 @@ and [agents.md](agents.md).
 | Record of runs | only traces of chat turns | every turn and workflow run, with who started it and what it ran as | `core/db.py`, `run/workflows.py`, `entrypoints/run_api.py` |
 | What a workflow runs as | whoever started it | its own service identity if it declares one, with its own gateway key; else whoever started it | `identity/credentials.py`, `run/workflows.py` |
 | Who may start a workflow | admins, and the programs it names | also the people it names | `run/workflows.py`, `entrypoints/run_api.py` |
+| What a workflow's step can reach | models, with the platform's key. Other systems were to get clients in the platform, each with its own credential | models, and the MCP gateway's tools as what the run runs as. A use case opens no connection of its own: [one way out](architecture.md#one-way-out) | `gateways/mcp.py`: `call_tool`; `run/workflows.py`: `StepContext.call_tool` |
+| Record of a step's calls | none | every model and gateway tool call, with the attempt that made it | `core/tracer.py`: `StepTracer` |
 
 ## The lists of agents and workflows
 
@@ -44,6 +46,9 @@ identity, granted only that workflow's tools.
   [`partnerships_news`](../use_cases/partnerships_news/README.md): it calls models with the platform's key
   (`gateways.complete`), and puts text from the web in front of a model, from whose reply it takes only a type from a
   fixed list, a number and one line of text.
+- **That a use case goes out only through the gateways is a rule for review, not something the server enforces.** A
+  step is given `complete` and `context.call_tool`, and nothing stops its code from opening a connection of its own.
+  The rule keeps other systems' credentials out of the process: [one way out](architecture.md#one-way-out).
 - **The sign-in provider is trusted for `sub`, `email` and `email_verified`.** The allowlist and admin rights go by
   email.
 - **Admins see everything.** People in `ADMIN_EMAILS` can read every conversation, trace and run, including data they
@@ -57,7 +62,8 @@ identity, granted only that workflow's tools.
 
 1. **Traces keep full contents, with no retention job.** Questions, prompts, tool arguments and query results stay in
    SQLite until someone deletes the conversation. The parameters and step results of workflow runs stay until an
-   admin deletes the run. The platform doesn't encrypt the file.
+   admin deletes the run, and so do the messages, replies, tool arguments and tool results of every call its steps
+   made. The platform doesn't encrypt the file.
 2. **Shared service keys are still the default.** Until `person-assertion` is on, everyone on the allowlist gets the same
    data, and the gateway's log can't tell people apart.
 3. **The hosted apps data agent uses its own identity.** The gateway sees neither the person nor this platform, in either
@@ -79,19 +85,19 @@ identity, granted only that workflow's tools.
     their email in `allowed_people`. Both are empty by default.
 13. **Whoever started a run reads it for as long as they can come in.** `GET /api/runs/<id>` answers the API key or the
     person that started a run, with the parameters and every step's result, also after the workflow stopped naming
-    them, and also when the run ran as a service identity with rights that they don't have themselves. Run ids are
-    random and a key can't list runs, so it needs the id it was given at the start.
-14. **A workflow step's model calls have no trace.** Only the run's token counts say that they were made. What the
-    step stored as its result is in the run.
+    them, and also when the run ran as a service identity with rights that they don't have themselves. With
+    `?trace=true` they also get what the steps sent to models and tools and what came back, the use case's prompts
+    included. Run ids are random and a key can't list runs, so it needs the id it was
+    given at the start.
+14. **A workflow run that runs as a person can't call gateway tools.** Only a service identity and a program have a
+    gateway credential in a workflow.
 15. **A service identity's key is not protected from other use cases.** A key for each workflow limits what the workflow
     can do at the gateway and names it in the gateway's log. Every use case's code runs in the server's process, which
     holds all of the keys, so one use case could read another's. Review is what prevents it.
 16. **Starting a workflow with a service identity lends its rights.** Whoever may start it gets work done, and reads
     results, with the service identity's rights at the gateway, not their own. Name in `allowed_people` and
     `allowed_api_keys` only those who may see what the workflow returns.
-17. **Nothing sends a service identity's key yet.** The platform chooses the key for a run, and a workflow's steps have
-    no gateway tool call so far. What the gateway grants each service identity is the gateway's owners' to set up and
-    has not been checked.
+17. **What the gateway grants each service identity has not been checked.** It is the gateway's owners' to set up.
 
 ## Checked only against stand-ins
 
@@ -104,6 +110,7 @@ systems accept it.
 | The real gateway with service keys | the handshake, the tool names and prefixes, and what each account can reach |
 | The real gateway with the per-person token | everything under [What the gateway must do](identity.md#what-the-gateway-must-do) |
 | The usage log | that `X-Request-Id` reaches it unchanged |
+| A gateway tool called from a workflow's step | the handshake for a session per call, how the gateway refuses a tool that the identity isn't offered, and which tools return a structured result |
 | The apps data agent | the call has never been tried |
 | A model that searches the web, for the partnerships news | that the gateway has one, and that it answers in [the shape asked for](../use_cases/partnerships_news/README.md#the-news-sources) |
 | The deployed app | the image can't be built from this repo yet |
@@ -121,12 +128,13 @@ systems accept it.
 | Can a workflow run with another's key, an agent's, or none? | `run/workflows.py`: `register`; `identity/credentials.py`: `ServiceIdentity`, `_gateway_key` | `test_workflow_identity.py` |
 | Who can delete a run? | `entrypoints/run_api.py`: `delete_run` | `test_runs.py` |
 | Does a run go on after its starter lost access? | `entrypoints/run_api.py`: `may_still_run`; `run/workflows.py`: `open_to` | `test_runs.py`, `test_workflow_identity.py` |
-| Which credential goes to the gateway? | `gateways/mcp.py`: `_gateway`; `identity/credentials.py`: `_gateway_key` | `test_chat.py`, `test_delegation.py`, `test_workflow_identity.py` |
+| Which credential goes to the gateway? | `gateways/mcp.py`: `_gateway`, `call_tool`; `identity/credentials.py`: `_gateway_key` | `test_chat.py`, `test_delegation.py`, `test_step_calls.py`, `test_workflow_identity.py` |
 | What does the per-person token say? | `identity/delegation.py`: `_mint` | `test_delegation.py` |
 | Can a bad or unreviewed agent be loaded? | `run/manifests.py`: `_load`, `_read` | `test_manifests.py` |
 | Who sees the lists of agents and workflows, and do they hide secrets? | `entrypoints/admin.py`: `_inventory_reader`; `run/inventory.py` | `test_manifests.py`, `test_workflow_identity.py` |
 | Are the stored runs kept when the table gets its new columns? | `core/db.py`: `_add_started_by` | `test_workflow_identity.py` |
-| Can a credential leak into a trace? | `gateways/mcp.py`: `_say_status` | `test_chat.py`, `test_delegation.py` |
+| Can a credential leak into a trace? | `gateways/mcp.py`: `_say_status` | `test_chat.py`, `test_delegation.py`, `test_step_calls.py` |
+| Can a workflow's step use another identity's gateway key? | `run/workflows.py`: `StepContext.call_tool`; `identity/credentials.py`: `_gateway_key` | `test_step_calls.py`, `test_workflow_identity.py` |
 
 The code is in [`apps/agent-chat/src/agent_chat`](../apps/agent-chat/src/agent_chat), one folder per
 [layer](architecture.md#layers), and the tests in [`apps/agent-chat/tests`](../apps/agent-chat/tests).

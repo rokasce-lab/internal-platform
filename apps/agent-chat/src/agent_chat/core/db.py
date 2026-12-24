@@ -1,5 +1,5 @@
 """SQLite under DATA_DIR (/data in the vibe app environment, the only persistent path): conversations, turns, spans,
-prompt versions, and the runs of chat turns and workflows with their steps and the steps' items.
+prompt versions, and the runs of chat turns and workflows with their steps, the steps' items and the steps' spans.
 
 Called from the event loop only, so one connection is enough. Rows come back as the pages read them (camelCase).
 """
@@ -120,9 +120,25 @@ CREATE TABLE IF NOT EXISTS step_items (
   output TEXT NOT NULL,
   created_at BIGINT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS step_spans (
+  id TEXT PRIMARY KEY,
+  step_id TEXT NOT NULL REFERENCES steps(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  status TEXT NOT NULL,
+  input TEXT,
+  output TEXT,
+  attrs TEXT NOT NULL DEFAULT '{}',
+  error TEXT,
+  started_at BIGINT NOT NULL,
+  ended_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS step_spans_step ON step_spans(step_id, position);
 """
 
 RESTARTED = "the server restarted during this turn"
+STEP_RESTARTED = "the server restarted during this step"
 
 
 def now() -> int:
@@ -145,9 +161,12 @@ def _open(data_dir: str) -> sqlite3.Connection:
         db.execute(ended, (RESTARTED, now()))
     ended = "UPDATE runs SET status = 'failed', error = ?, ended_at = ? WHERE kind = 'chat' AND status = 'running'"
     db.execute(ended, (RESTARTED, now()))
-    # Workflow runs stay "running": workflows.py resumes them. Only the attempt that was under way is over.
+    # Workflow runs stay "running": workflows.py resumes them. Only the attempt that was under way is over, and the
+    # calls it was making.
     ended = "UPDATE steps SET status = 'interrupted', error = ?, ended_at = ? WHERE status = 'running'"
-    db.execute(ended, ("the server restarted during this step", now()))
+    db.execute(ended, (STEP_RESTARTED, now()))
+    ended = "UPDATE step_spans SET status = 'error', error = ?, ended_at = ? WHERE status = 'running'"
+    db.execute(ended, (STEP_RESTARTED, now()))
     return db
 
 
@@ -413,8 +432,9 @@ def list_runs(kind: str | None = None, status: str | None = None, person: str | 
     )
 
 
-def get_run(id: str) -> dict[str, Any] | None:
-    """With its parameters, the settings it was given (`context`), and its steps in order."""
+def get_run(id: str, spans: bool = False) -> dict[str, Any] | None:
+    """With its parameters, the settings it was given (`context`), and its steps in order. With `spans`, every attempt
+    at a step also has the model and tool calls it made, in the order they began."""
     found = _run(
         f"""SELECT {_RUN}, runs.parameters, runs.context FROM runs LEFT JOIN turns ON turns.id = runs.turn_id
             WHERE runs.id = ?""",
@@ -423,19 +443,23 @@ def get_run(id: str) -> dict[str, Any] | None:
     if not found:
         return None
     steps = _run(
-        """SELECT name, position, attempt, status, input, output, error, idempotency_key AS "idempotencyKey",
+        """SELECT id, name, position, attempt, status, input, output, error, idempotency_key AS "idempotencyKey",
              started_at AS "startedAt", ended_at AS "endedAt"
            FROM steps WHERE run_id = ? ORDER BY position, attempt""",
         id,
     )
+    made = _step_spans(id) if spans else {}
     for step in steps:
         step |= {key: clean(json.loads(step[key] or "null")) for key in ("input", "output")}
+        step_id = step.pop("id")
+        if spans:
+            step["spans"] = made.get(step_id, [])
     decoded = {key: clean(json.loads(found[0][key])) for key in ("parameters", "context")}
     return found[0] | decoded | {"steps": steps}
 
 
 def delete_run(id: str) -> None:
-    """With its steps and their items."""
+    """With its steps, their items and their spans."""
     _run("DELETE FROM runs WHERE id = ?", id)
 
 
@@ -462,6 +486,39 @@ def finish_step(id: str, status: str, output: str | None, error: str | None) -> 
         "UPDATE steps SET status = ?, output = ?, error = ?, ended_at = ? WHERE id = ?",
         *(status, output, error, now(), id),
     )
+
+
+def insert_step_span(id: str, step_id: str, kind: str, name: str, input: Any, attrs: dict) -> None:
+    """A model or tool call that an attempt at a step makes, after those it began before."""
+    _run(
+        """INSERT INTO step_spans (id, step_id, position, kind, name, status, input, attrs, started_at)
+           SELECT ?, ?, COUNT(*) + 1, ?, ?, 'running', ?, ?, ? FROM step_spans WHERE step_id = ?""",
+        *(id, step_id, kind, name, _json(input), _json(attrs), now(), step_id),
+    )
+
+
+def finish_step_span(id: str, output: Any, error: str | None, attrs: dict) -> None:
+    _run(
+        "UPDATE step_spans SET output = ?, error = ?, status = ?, attrs = ?, ended_at = ? WHERE id = ?",
+        *(_json(output), error, "error" if error else "ok", _json(attrs), now(), id),
+    )
+
+
+def _step_spans(run_id: str) -> dict[str, list[dict[str, Any]]]:
+    """The run's spans by the id of the attempt that made them."""
+    rows = _run(
+        """SELECT step_spans.id, step_spans.step_id, step_spans.kind, step_spans.name, step_spans.status,
+             step_spans.input, step_spans.output, step_spans.attrs, step_spans.error,
+             step_spans.started_at AS "startedAt", step_spans.ended_at AS "endedAt"
+           FROM step_spans JOIN steps ON steps.id = step_spans.step_id
+           WHERE steps.run_id = ? ORDER BY step_spans.position""",
+        run_id,
+    )
+    by_step: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        row |= {key: clean(json.loads(row[key] or "null")) for key in ("input", "output", "attrs")}
+        by_step.setdefault(row.pop("step_id"), []).append(row)
+    return by_step
 
 
 def step_item(idempotency_key: str) -> str | None:

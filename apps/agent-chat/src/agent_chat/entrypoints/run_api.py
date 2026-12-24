@@ -35,11 +35,15 @@ async def _reader(request: Request) -> auth.User | auth.ApiCaller:
 
 
 @router.get("/api/runs/{id}")
-async def read_run(id: str, reader: Annotated[auth.User | auth.ApiCaller, Depends(_reader)]) -> dict[str, Any]:
-    """With its parameters and every attempt at its steps. A chat turn has no steps: its trace has the details.
+async def read_run(
+    id: str, reader: Annotated[auth.User | auth.ApiCaller, Depends(_reader)], trace: bool = False
+) -> dict[str, Any]:
+    """With its parameters and every attempt at its steps; with `trace`, each attempt also has its `spans`: the model
+    and gateway tool calls it made, with what was sent and what came back. A chat turn has no steps: its conversation's
+    trace has the details.
     A person reads the runs that they started and an admin everyone's. A program reads the runs that its API key
     started, which is how it gets the result of a workflow, also of one that runs as a service identity."""
-    run = db.get_run(id)
+    run = db.get_run(id, spans=trace)
     if isinstance(reader, auth.ApiCaller):
         may = run and (run["startedByKind"], run["startedBy"]) == ("api_key", reader.name)
     else:

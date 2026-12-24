@@ -81,8 +81,7 @@ apps/agent-chat/src/agent_chat/
 ├── identity/              who is asking, and as whom the platform acts
 ├── run/                   doing the work
 ├── context/               the business context
-├── gateways/              the MCP gateway and the model gateway
-├── connectors/            systems reached directly (none yet)
+├── gateways/              the MCP gateway and the model gateway: the only ways out
 └── core/                  settings, database, traces
 ```
 
@@ -101,7 +100,7 @@ apps/agent-chat/src/agent_chat/
 | `agents.py` | one turn: the orchestrator calling the domain agents and the external one |
 | `loop.py` | one agent run: model call, tool calls, repeat |
 | `runs.py` | chat turns that go on when the request is cut |
-| `workflows.py` | fixed jobs of several steps, resumed after a restart; a step can keep its parts one by one |
+| `workflows.py` | fixed jobs of several steps, resumed after a restart; a step can keep its parts one by one, and call gateway tools as what its run runs as |
 | `use_cases.py` | imports the use cases in [`use_cases/`](use_cases/README.md) when the server starts |
 | `manifests.py` | loads and checks the agents' files in [`agents/`](agents): default prompts, gateway accounts, allowed tools |
 | `inventory.py` | the lists of every agent and every workflow, for admins and `INVENTORY_READERS` at `/api/agents` and `/api/workflows` |
@@ -111,13 +110,12 @@ apps/agent-chat/src/agent_chat/
 | `business_context.py` | the pass-through to business-context-service |
 | `workflow_settings.py` | a workflow's settings: files in its use case's folder, checked at startup, with a version that each run records |
 | **`gateways/`** | |
-| `mcp.py` | the connection to the MCP gateway and the tools an agent may use there |
+| `mcp.py` | the connection to the MCP gateway and the tools an agent may use there; the call of a gateway tool for a workflow's step |
 | `model.py` | one model call through nexos.ai, the call to an agent hosted there, and the plain model call for a workflow's step |
-| **`connectors/`** | clients for systems reached directly; none yet |
 | **`core/`** | |
 | `settings.py` | every setting, from environment variables |
 | `messages.py` | the chat page's message format (the AI SDK's UI messages and stream) |
-| `tracer.py`, `db.py` | traces, conversations and runs in SQLite |
+| `tracer.py`, `db.py` | traces of turns and of workflows' steps, conversations and runs in SQLite |
 
 - **Sign-in:** at an OpenID Connect provider, for people on an allowlist in this app; with no allowlist set, nobody can sign in. Sessions last 12 hours. See [identity](docs/identity.md#signing-in).
 - **Data access:** the agents reach the MCP gateway with service accounts by default. Naming the person to the gateway instead is optional and off by default. See [gateway credentials](docs/identity.md#gateway-credentials).
