@@ -410,7 +410,12 @@ def test_the_tool_api_refuses(ana: httpx.Client) -> None:
         answer = ana.post("/api/agent", headers=headers, **request)
         return answer.status_code, answer.json()["error"]
 
-    for headers in ({}, {"authorization": "Bearer wrong-key"}, {"authorization": "key-1"}, {"authorization": "Basic key-1"}):
+    for headers in (
+        {},
+        {"authorization": "Bearer wrong-key"},
+        {"authorization": "key-1"},
+        {"authorization": "Basic key-1"},
+    ):
         assert refusal(headers, json={"message": "hi"}) == (401, "invalid or missing API key")
     assert refusal(KEY, content="{") == (400, "body must be JSON")
     assert refusal(KEY, json=["message"]) == (400, '"message" is required')
