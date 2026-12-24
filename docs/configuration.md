@@ -1,0 +1,130 @@
+# Configuration
+
+All settings are environment variables, read by
+[`settings.py`](../apps/agent-chat/src/agent_chat/settings.py). In deployment they are GitLab CI/CD variables; for local
+runs, copy [`.env.example`](../apps/agent-chat/.env.example) to `.env.local`.
+
+- **Default** is what the code uses when the variable is unset or empty. Where `.env.example` suggests something else,
+  the table says so.
+- **Required** settings are checked when they are first used, not at startup. The server starts without them, and the
+  feature that needs them fails.
+- The process reads its own environment, so a changed value needs a restart. According to `.env.example`, the vibe
+  environment syncs variables into the container every 10 minutes; whether that restarts the process isn't settled here.
+- Lists are separated by commas. In `name:value` lists the names ignore case, and a value can't contain a comma.
+
+## App
+
+| Variable | Meaning | Default | Secret | Example |
+|---|---|---|---|---|
+| `SESSION_SECRET` | signs the session and sign-in cookies | required | **yes** | output of `openssl rand -base64 32` |
+| `ADMIN_EMAILS` | people who see every conversation and trace, and edit prompts. They must be allowed to sign in too | none | no | `ana@example.com,bo@example.com` |
+| `API_KEYS` | the tool API's keys, `name:key` | none: the tool API refuses everyone | **yes** | `evals:<long random string>` |
+| `API_GATEWAY_KEYS` | the gateway key of each program, by its name in `API_KEYS` | none: programs get no data | **yes** | `evals:mcpk_...` |
+| `APP_URL` | the app's public address, used in the tool API's `traceUrl` and `pollUrl` | `https://internal-platform.internal.example` | no | `http://localhost:3000` |
+| `DATA_DIR` | the folder of the SQLite file | `./data`; `/data` in the image and `.env.example` | no | `/data` |
+| `HOST` | the address to listen on | `0.0.0.0` | no | `127.0.0.1` |
+| `PORT` | the port to listen on | `3000` | no | `3000` |
+| `UI_DIR` | the folder of the built pages, read at startup | `/app/ui` | no | `../agent-chat-ui/dist` |
+
+`HOST`, `PORT` and `UI_DIR` aren't in `.env.example`; you rarely need them.
+
+## Sign-in
+
+| Variable | Meaning | Default | Secret | Example |
+|---|---|---|---|---|
+| `OIDC_ISSUER` | the provider's issuer, exactly as in its discovery document. A last slash counts | required | no | `https://login.example.com` |
+| `OIDC_CLIENT_ID` | this app's id at the provider | required | no | `internal-platform` |
+| `OIDC_CLIENT_SECRET` | this app's secret at the provider | required | **yes** | from the provider |
+| `OIDC_REDIRECT_URL` | where the provider sends people back, as registered there | required; `.env.example` has the deployed address | no | `http://localhost:5173/api/login/callback` |
+| `OIDC_ALLOWED_EMAILS` | people who may sign in, whatever their domain | none | no | `ana@example.com` |
+| `OIDC_ALLOWED_DOMAIN` | one email domain whose people may all sign in, without its subdomains | none | no | `example.com` |
+
+With both `OIDC_ALLOWED_*` empty, nobody can sign in.
+
+### Register the app at a provider
+
+1. Create a confidential web application that uses the **authorization code** flow. The platform always sends PKCE
+   (`S256`).
+2. Set the client authentication to **client secret with HTTP Basic** (`client_secret_basic`).
+3. Register the redirect address: `https://<the app>/api/login/callback`. For local runs, add
+   `http://localhost:5173/api/login/callback`, preferably in a separate test registration.
+4. Allow the scopes `openid` and `email`.
+5. Make sure the provider gives `email` and `email_verified: true`, in the ID token or at its UserInfo endpoint. Some
+   providers send thin ID tokens without the email (Okta can, for example); UserInfo covers that.
+6. Open `<issuer>/.well-known/openid-configuration` and copy its `issuer` value into `OIDC_ISSUER`, character for
+   character.
+7. If the provider can limit who may use the app, do that as well. The platform's allowlist applies either way.
+
+The server must be able to reach the provider. Each request to it has 3 seconds to connect and answer.
+
+## Models
+
+| Variable | Meaning | Default | Secret | Example |
+|---|---|---|---|---|
+| `NEXOS_API_URL` | the nexos.ai API's address | `https://api.nexos.ai/v1` | no | `https://api.nexos.ai/v1` |
+| `NEXOS_API_KEY` | the key for model calls | required | **yes** | from nexos.ai |
+| `NEXOS_MODEL_ID` | the model that every agent uses | required | no | a model id from nexos.ai |
+
+## MCP gateway
+
+| Variable | Meaning | Default | Secret | Example |
+|---|---|---|---|---|
+| `MCP_GATEWAY_URL` | the gateway's MCP endpoint | `https://mcp.internal.example/mcp` | no | `https://mcp.internal.example/mcp` |
+| `MCP_KEY_FINANCE` | the finance agent's service account key | none: the agent fails | **yes** | `mcpk_...` |
+| `MCP_KEY_NORDSEC_BASE` | the Nordsec base data agent's service account key | none: the agent fails | **yes** | `mcpk_...` |
+| `MCP_TOOL_PREFIX_FINANCE` | the finance agent gets only tools whose names start with this | `bq-finance_` | no | `bq-finance_` |
+| `MCP_TOOL_PREFIX_NORDSEC_BASE` | the same for the Nordsec base data agent | `bq-nordsec-base_` | no | `bq-nordsec-base_` |
+| `MCP_GATEWAY_CREDENTIAL` | what the gateway gets in a person's turn: `service-key` or `person-assertion` | `service-key` | no | `person-assertion` |
+
+The `MCP_KEY_*` keys are for people's turns in `service-key` mode. Programs use `API_GATEWAY_KEYS` in both modes.
+Any other value of `MCP_GATEWAY_CREDENTIAL` makes every domain agent fail, for programs too.
+
+### The token that names the person
+
+These are needed only for `MCP_GATEWAY_CREDENTIAL=person-assertion`. Agree on the values with the gateway's owners
+first: see [identity.md](identity.md#what-the-gateway-must-do).
+
+| Variable | Meaning | Default | Secret | Example |
+|---|---|---|---|---|
+| `MCP_ASSERTION_ISSUER` | the platform's client id at the gateway (`iss`) | required | no | `internal-platform` |
+| `MCP_ASSERTION_AUDIENCE` | the gateway's name for itself (`aud`) | required | no | `mcp-gateway` |
+| `MCP_ASSERTION_KEY` | the private signing key: the PEM text, or the path of a file with it | required | **yes, the most sensitive one** | `/run/secrets/assertion-key.pem` |
+| `MCP_ASSERTION_KEY_ID` | the key's id (`kid`), by which the gateway finds the public key | required | no | `platform-2026-12` |
+
+### Make the signing key
+
+```bash
+umask 077      # so that only you can read the key file
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out key.pem
+openssl pkey -in key.pem -pubout -out key.pub.pem
+```
+
+1. Put the text of `key.pem` in the secret store as `MCP_ASSERTION_KEY`, with its line breaks. If the environment can't
+   hold a multi-line value, mount a file and set its path instead.
+2. Choose a key id and set `MCP_ASSERTION_KEY_ID`.
+3. Give the gateway's owners `key.pub.pem` and the key id. Never send `key.pem`.
+4. Delete the local `key.pem`.
+
+Use a different key in each environment. It must be a P-256 key without a passphrase; tokens are signed with ES256.
+
+**To replace the key:** give the gateway the new public key under a new id, change both settings here and restart, then
+have the gateway drop the old key. The platform uses one key at a time, so the gateway must accept both during the change.
+
+## Apps data agent
+
+| Variable | Meaning | Default | Secret | Example |
+|---|---|---|---|---|
+| `NEXOS_APPS_AGENT_ID` | the hosted agent's id in nexos.ai. Empty hides the agent | none | no | an agent id from nexos.ai |
+| `NEXOS_AGENT_API_KEY` | an agent-scope key, not the same as `NEXOS_API_KEY` | none: calls to the agent fail | **yes** | from nexos.ai |
+
+## Business context
+
+| Variable | Meaning | Default | Secret | Example |
+|---|---|---|---|---|
+| `BUSINESS_CONTEXT_URL` | business-context-service, as this app reaches it | none: the page's API answers `503` | no | `http://localhost:8000` |
+| `BUSINESS_CONTEXT_TOKEN` | the same value as the service's `PLATFORM_TOKEN` | none: the page's API answers `503` | **yes** | a long random string |
+
+## Build secret
+
+`npm_token` is an optional build secret of the [`Dockerfile`](../Dockerfile), for a private registry that wants a token.
+It isn't a setting of the running app.
