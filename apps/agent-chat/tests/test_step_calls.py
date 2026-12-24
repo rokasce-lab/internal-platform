@@ -214,8 +214,8 @@ def test_every_call_of_a_step_carries_its_idempotency_key(world: World) -> None:
 
 
 def test_each_item_of_a_step_sends_its_own_idempotency_key(world: World) -> None:
-    """A connector does not write again for a key it has seen: two items' writes in one step must not share one, and
-    an item tried again must send the key it was first sent with."""
+    """A connector does not write again for a key it has written for: two items' writes in one step must not share one,
+    and an item tried again must send the key it was first sent with."""
 
     async def fetch(context: StepContext) -> Any:
         async def look_up(customer: str) -> Any:
