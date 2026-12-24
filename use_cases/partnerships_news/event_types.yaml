@@ -1,6 +1,7 @@
 # The kinds of event the partnerships team wants to hear about: the one list of them. The model that judges an article
 # picks one of these ids, with the description to go by, and a reply with any other id is not accepted.
 # An id is what callers get as an event's `event_type`: rename one only together with whoever reads the results.
+# `lost_partner_change` is offered only for a company with the status lost_partner (tasks/classify.py).
 
 - id: partnership
   description: A partnership, integration, reseller or distribution deal with another company that is announced, extended or ended.
@@ -17,7 +18,7 @@
 - id: security_incident
   description: A data breach, outage, fraud case or other security incident at the company.
 - id: lost_partner_change
-  description: A change at a company that used to be a partner and is not any more, which may reopen the door.
+  description: A change at a company that used to be a partner and is not any more, which may reopen the door, such as a new CEO. It goes before the other types.
 - id: reputation_risk
   description: A scandal, lawsuit, fine, sanction or other news that makes being seen with the company a risk.
 - id: other

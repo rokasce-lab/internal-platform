@@ -11,9 +11,10 @@ KEEP_SCORE = 60
 
 
 async def deliver(context: StepContext) -> dict[str, Any]:
-    """`{source, since, events, counts}`, which is what a caller reads (README.md, "The result"). An
+    """`{source, since, events, not_searched, counts}`, which is what a caller reads (README.md, "The result"). An
     event is `{company_id, company_name, event_type, score, why, title, url, published}`; the highest scores come
-    first. The counts add up: collected = duplicates + off_topic + unclassified + low_score + kept."""
+    first. The counts add up: collected = duplicates + off_topic + unclassified + low_score + kept.
+    `not_searched` has the ids of the companies without a search that could be read, and its count is of companies."""
     asked = parameters.read(context.parameters)
     names = {company.id: company.name for company in asked.companies}
     collected, deduped = context.results["collect"], context.results["dedup"]
@@ -41,10 +42,12 @@ async def deliver(context: StepContext) -> dict[str, Any]:
         "unclassified": sum(article["outcome"] == "unclassified" for article in judged),
         "low_score": len(found) - len(events),
         "kept": len(events),
+        "not_searched": len(collected["not_searched"]),
     }
     return {
         "source": collected["source"],
         "since": collected["since"],
         "events": events,
+        "not_searched": collected["not_searched"],
         "counts": counts,
     }

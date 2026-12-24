@@ -37,10 +37,14 @@ Good to know:
 - **The event types are one list**, in [`event_types.yaml`](event_types.yaml): `partnership`, `customer_benefit`,
   `card_plan`, `merger_acquisition`, `market_expansion`, `leadership_change`, `security_incident`,
   `lost_partner_change`, `reputation_risk` and `other`. The model is shown the list with each description, and a reply
-  with any other type is not accepted. Change the list there, and nowhere else.
-- **A reply that can't be read gets one more try.** The model is told what was wrong, or just asked again if it said
-  nothing. If the second reply is no better, the article is recorded as `unclassified` and the run goes on.
-- **A model call that fails altogether fails the attempt**, and the platform tries the step again: 3 attempts.
+  with any other type is not accepted. `lost_partner_change` is offered and accepted only for a company with the status
+  `lost_partner`. Change the list there, and nowhere else.
+- **A reply that can't be read gets one more try**, and so does a request that the model refuses (HTTP 400 or 422), as a
+  content filter does. The model is told what was wrong with its reply, or just asked again if it said nothing. If the
+  second try is no better, the run goes on without it: an article is recorded as `unclassified`, and a company whose
+  search it was is listed in `not_searched`.
+- **A failure of the service fails the attempt**, and the platform tries the step again: 3 attempts. That is any other
+  error of a model call, or a step in which every search, or every article, was refused.
 - **Nothing is judged twice.** Each article's verdict is stored as soon as it is there, and so is each company's search.
   Another attempt, also after a restart of the server, does only what is still open.
 - **An article is text from the web.** The model is told to follow nothing in it, and all that is taken from its reply
@@ -86,7 +90,8 @@ The run's result is what its last step, `deliver`, stored. This is the contract 
       "published": "2026-12-20"
     }
   ],
-  "counts": {"collected": 7, "duplicates": 2, "off_topic": 2, "unclassified": 1, "low_score": 1, "kept": 1}
+  "not_searched": ["c-1"],
+  "counts": {"collected": 7, "duplicates": 2, "off_topic": 2, "unclassified": 1, "low_score": 1, "kept": 1, "not_searched": 1}
 }
 ```
 
@@ -101,14 +106,16 @@ The run's result is what its last step, `deliver`, stored. This is the contract 
 | `events[].why` | one line on why it matters, cut at 300 characters of JSON |
 | `events[].title`, `url` | the article, as the source gave it, with the title cut at 500 characters of JSON |
 | `events[].published` | `YYYY-MM-DD`, or `null` when the source gave no date that can be read |
+| `not_searched` | the ids of the companies whose search gave nothing that could be read, or was refused, twice. Nothing is known about their news: search them again in a new run |
 | `counts.collected` | articles that the source gave and that could be used |
 | `counts.duplicates` | dropped as repeats |
 | `counts.off_topic` | not about the company |
-| `counts.unclassified` | the model's reply could not be read, twice |
+| `counts.unclassified` | the model's reply could not be read, or it refused, twice |
 | `counts.low_score` | about the company, but scoring below 60 |
 | `counts.kept` | the number of `events` |
+| `counts.not_searched` | the number of companies in `not_searched` |
 
-`collected` is the sum of the other five. The earlier steps' outputs are in the run too, for finding out why an article
+`collected` is the sum of `duplicates`, `off_topic`, `unclassified`, `low_score` and `kept`. The earlier steps' outputs are in the run too, for finding out why an article
 was dropped; they are not part of the contract and may change with the workflow's version.
 
 ## Reading the results from another app
@@ -177,7 +184,7 @@ curl -sS "$PLATFORM/api/runs/$RUN" -H "Authorization: Bearer $KEY"
       "position": 4,
       "attempt": 1,
       "status": "succeeded",
-      "output": {"source": "model-search", "since": "2026-12-17", "events": ["..."], "counts": {"...": 0}}
+      "output": {"source": "model-search", "since": "2026-12-17", "events": ["..."], "not_searched": [], "counts": {"...": 0}}
     }
   ]
 }
@@ -207,18 +214,16 @@ secret: the model calls use the platform's key.
 | Variable | Meaning | Default | Example |
 |---|---|---|---|
 | `PARTNERSHIPS_NEWS_API_KEYS` | the programs that may start the workflow: the names of their keys in `API_KEYS`, comma-separated. Read when the server starts | none: only an admin can start it | `master-list` |
-| `PARTNERSHIPS_NEWS_SOURCE` | where the articles come from: `model-search` | none: a run fails in `collect` and says so | `model-search` |
-| `PARTNERSHIPS_NEWS_SEARCH_MODEL` | for `model-search`: the id of a model at the model gateway that searches the web | required for `model-search` | the gateway's id of such a model |
+| `PARTNERSHIPS_NEWS_SEARCH_MODEL` | the id of a model at the model gateway that searches the web: it finds the articles | none: a run fails in `collect` and says so | the gateway's id of such a model |
 
-The articles are judged by the platform's model, `NEXOS_MODEL_ID`. There is no default source on purpose: a run never
-searches with a model that nobody chose. A run that a restart finds with another source configured than it began with
-fails, as its articles would be from both.
+The articles are judged by the platform's model, `NEXOS_MODEL_ID`. There is no default search model on
+purpose: a run never searches with a model that nobody chose.
 
 ## The news sources
 
 A source is asked once per company for recent articles: the interface is
-[`sources/source.py`](sources/source.py), and [`sources/__init__.py`](sources/__init__.py) picks the one that
-`PARTNERSHIPS_NEWS_SOURCE` names.
+[`sources/source.py`](sources/source.py), and [`sources/__init__.py`](sources/__init__.py) makes the one that a
+run uses.
 
 **`model-search`** ([`sources/model_search.py`](sources/model_search.py)) asks a model at the platform's model gateway
 that can search the web. The call goes through the platform's client (`agent_chat.gateways.complete`), so this use case
@@ -238,8 +243,8 @@ this JSON:
 }
 ```
 
-A code fence or a sentence around the object is tolerated. A reply without an `articles` list fails the attempt, and
-the step is tried again. An entry without a title or without an `http` or `https` address is left out, and
+A code fence or a sentence around the object is tolerated. A reply without an `articles` list gets
+one more try, and then the company is put in `not_searched`. An entry without a title or without an `http` or `https` address is left out, and
 so is one whose address takes more than 500 characters of JSON. A snippet is cut at 750.
 
 It is the only source. The tests have one of their own, which finds the articles that a test gives it.
@@ -274,6 +279,7 @@ partnerships_news/
 ├── config.py          the settings
 ├── event_types.yaml   the event types: the one list
 ├── event_types.py     reads that file
+├── asking.py          a question to a model, with one more try
 ├── tasks/             what the steps do: collect, dedup, classify, deliver
 ├── sources/           where the articles come from: the interface, model-search
 └── checks/            what must hold before an article or a model's reply counts

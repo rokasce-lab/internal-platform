@@ -128,9 +128,9 @@ A use case holds no model key. It calls `complete` from `agent_chat.gateways`, w
 another is named, the platform's model:
 
 ```python
-# use_cases/partnerships_news/tasks/classify.py, shortened
-reply = await complete(messages)
-context.add_usage(reply.input_tokens, reply.output_tokens)
+# use_cases/partnerships_news/asking.py, shortened
+reply = await complete(messages, model)
+used(reply.input_tokens, reply.output_tokens)  # the step's context.add_usage
 ```
 
 Treat the reply as something from outside. The example asks for a JSON object, accepts only the fields and values it
@@ -145,7 +145,7 @@ then records the article as unclassified instead of failing the run.
 - **Settings are environment variables with the use case's name in front**, read in one module
   ([`config.py`](../use_cases/partnerships_news/config.py)) and listed in the use case's README and in
   [`.env.example`](../apps/agent-chat/.env.example). Leave out a default that would do something nobody chose: without
-  `PARTNERSHIPS_NEWS_SOURCE` a run fails and says which setting is missing.
+  `PARTNERSHIPS_NEWS_SEARCH_MODEL` a run fails and says which setting is missing.
 - **What comes from outside sits behind an interface**, [`sources/`](../use_cases/partnerships_news/sources) in the
   example, so that the tests can put a fake in its place. The fake stays in the tests: a run never delivers made-up
   data.

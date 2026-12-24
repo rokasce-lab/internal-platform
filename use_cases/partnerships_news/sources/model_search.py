@@ -4,8 +4,7 @@ the JSON shape below. The call goes through the platform's client, with the plat
 from datetime import date
 from typing import Any
 
-from agent_chat.gateways import complete
-
+from ..asking import ask
 from ..checks import Malformed, as_object
 from ..parameters import Company
 from .source import Used
@@ -42,12 +41,11 @@ class ModelSearch:
             {"role": "system", "content": INSTRUCTIONS.format(asked_for=ASKED_FOR)},
             {"role": "user", "content": "\n".join(about)},
         ]
-        reply = await complete(messages, self.model)
-        used(reply.input_tokens, reply.output_tokens)
-        try:
-            found = as_object(reply.text).get("articles")
-            if not isinstance(found, list):
-                raise Malformed('The reply has no "articles" list.')
-        except Malformed as error:
-            raise ValueError(f"The search for {company.name} gave no articles to read. {error}") from None
-        return found
+        return await ask(messages, _listed, used, self.model)
+
+
+def _listed(reply: str) -> list[Any]:
+    found = as_object(reply).get("articles")
+    if not isinstance(found, list):
+        raise Malformed('The reply has no "articles" list.')
+    return found

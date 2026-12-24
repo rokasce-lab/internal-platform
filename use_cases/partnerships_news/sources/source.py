@@ -11,10 +11,11 @@ type Used = Callable[[int, int], None]
 
 
 class NewsSource(Protocol):
-    name: str  # as in PARTNERSHIPS_NEWS_SOURCE; in the run's result, so that a reader knows where its events are from
+    name: str  # in the run's result, so that a reader knows where its events are from
 
     async def articles(self, company: Company, since: date, used: Used) -> list[Any]:
         """Recent articles that mention the company, ideally from `since` on and each `{title, url, published,
-        snippet}`. They are taken as found: the collect step checks each one (checks/articles.py). It raises when
-        it can't find out, and the step is then tried again."""
+        snippet}`. They are taken as found: the collect step checks each one (checks/articles.py). It
+        raises Malformed when its answer can't be read, and one of REFUSED (asking.py) when it won't answer for this
+        company: the run then goes on without the company. Any other error fails the step, which is tried again."""
         ...

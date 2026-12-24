@@ -40,10 +40,10 @@ list.
 
 | Use case | Variables | Where they are described |
 |---|---|---|
-| `partnerships_news` | `PARTNERSHIPS_NEWS_API_KEYS`, `PARTNERSHIPS_NEWS_SOURCE`, `PARTNERSHIPS_NEWS_SEARCH_MODEL` | [its settings](../use_cases/partnerships_news/README.md#settings) |
+| `partnerships_news` | `PARTNERSHIPS_NEWS_API_KEYS`, `PARTNERSHIPS_NEWS_SEARCH_MODEL` | [its settings](../use_cases/partnerships_news/README.md#settings) |
 
 None of them is a secret, and all are empty by default: no program can then start the workflow, and a run that an
-admin starts fails in its first step, because no news source is chosen.
+admin starts fails in its first step, because no search model is chosen.
 
 ## Sign-in
 
