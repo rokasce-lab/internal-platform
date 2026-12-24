@@ -76,7 +76,7 @@ Everything was tested against stand-ins only. Go through this in a test environm
 
 **Start**
 - [ ] The missing files are restored, and the image builds with its tests passing.
-- [ ] There is exactly one pod, and `/data` is persistent.
+- [ ] There is exactly one pod, and `/data` is persistent. On a deployment the old pod stops before the new one starts.
 - [ ] The log has no "Nobody can sign in" warning.
 - [ ] Any tool prefix that was set by variable is in the agent's file: see
       [migrating](agents.md#migrating-from-mcp_tool_prefix_).
@@ -164,12 +164,29 @@ values, as `requestId` and `traceparent`.
 It isn't confirmed that the gateway writes the header to its usage log unchanged. The tests check only what this server
 sends.
 
+## Looking at runs
+
+There is no page for runs yet. An admin can open `/api/runs` in the browser, with `?kind=workflow&status=failed` for
+example, and `/api/runs/<id>` for one run with its steps. Or on the server:
+
+```bash
+python -m sqlite3 /data/agent-chat.sqlite "
+  SELECT r.name, r.runs_as, s.name, s.attempt, s.status, s.error
+  FROM runs r JOIN steps s ON s.run_id = r.id
+  WHERE r.id = '<run id>' ORDER BY s.position, s.attempt"
+```
+
+When the server starts, its log has a line for each workflow run it resumes, and one with the reason for each it
+doesn't.
+
 ## Everyday tasks
 
 | Task | How |
 |---|---|
 | See why a turn failed | `/debug`, then the conversation. Admins see everyone's. |
-| Delete someone's data | Delete their conversations, which also deletes the traces. There is no bulk delete. |
+| Delete someone's data | Delete their conversations, which also deletes the traces and the turns' runs. There is no bulk delete. Workflow runs are deleted one by one: see below. |
+| Delete a workflow run | As an admin, once it is over: `DELETE /api/runs/<id>`, which takes its steps along. There is no page for it yet; in the browser's console on one of the platform's pages: `await fetch('/api/runs/<id>', { method: 'DELETE' })`. Its idempotency key can then start a new run. |
+| Start a workflow | `POST /api/workflows/<name>/runs` with an API key that the workflow names in `allowed_api_keys`: see [endpoints](architecture.md#endpoints). |
 | Sign everyone out | Change `SESSION_SECRET` and restart. |
 | Add a program to the tool API | Give it a gateway service account, then add its name to both `API_KEYS` and `API_GATEWAY_KEYS`. |
 | Add or change an agent | Edit its file in `agents/`, and set its variables before deploying: see [agents.md](agents.md#add-an-agent). |

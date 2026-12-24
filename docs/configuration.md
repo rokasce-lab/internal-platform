@@ -18,9 +18,9 @@ runs, copy [`.env.example`](../apps/agent-chat/.env.example) to `.env.local`.
 | Variable | Meaning | Default | Secret | Example |
 |---|---|---|---|---|
 | `SESSION_SECRET` | signs the session and sign-in cookies | required | **yes** | output of `openssl rand -base64 32` |
-| `ADMIN_EMAILS` | people who see every conversation and trace, and edit prompts. They must be allowed to sign in too | none | no | `ana@example.com,bo@example.com` |
+| `ADMIN_EMAILS` | people who see every conversation, trace and run, edit prompts, start workflows and delete their runs. They must be allowed to sign in too | none | no | `ana@example.com,bo@example.com` |
 | `INVENTORY_READERS` | people who may also read the [list of agents](agents.md#the-inventory), without any other admin right. They must be allowed to sign in too | none: admins only | no | `sam@example.com` |
-| `API_KEYS` | the tool API's keys, `name:key` | none: the tool API refuses everyone | **yes** | `evals:<long random string>` |
+| `API_KEYS` | the keys of programs, `name:key`, for the tool API and for starting the workflows that name the key | none: every program is refused | **yes** | `evals:<long random string>` |
 | `API_GATEWAY_KEYS` | the gateway key of each program, by its name in `API_KEYS` | none: programs get no data | **yes** | `evals:mcpk_...` |
 | `APP_URL` | the app's public address, used in the tool API's `traceUrl` and `pollUrl` | `https://internal-platform.internal.example` | no | `http://localhost:3000` |
 | `DATA_DIR` | the folder of the SQLite file | `./data`; `/data` in the image and `.env.example` | no | `/data` |

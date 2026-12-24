@@ -18,6 +18,7 @@ flowchart LR
     web["Pages and web chat"]
     tool["Tool API"]
     orch["Orchestrator"]
+    wf["Workflow runner"]
     fin["Finance agent"]
     base["Nordsec base data agent"]
     pass["Business context pass-through"]
@@ -42,6 +43,8 @@ flowchart LR
   base --> gw
   pass --> bcs
   orch -->|traces and answers| db
+  program -->|starts a workflow| wf
+  wf -->|runs and steps| db
 ```
 
 Left out to keep it readable: the domain agents call the nexos.ai models too, and their work is also traced in SQLite.
@@ -82,6 +85,9 @@ and says who is asking; the service decides what they may do.
 
 **The list of agents.** `GET /api/agents` answers admins and `INVENTORY_READERS` with the orchestrator and every
 loaded agent, as JSON: see [the inventory](agents.md#the-inventory).
+
+**Workflows.** `POST /api/workflows/<name>/runs` starts a fixed job of several steps, for an admin or a program that the
+workflow names: see [Runs and workflows](#runs-and-workflows). No page uses it yet.
 
 ## One chat turn
 
@@ -162,6 +168,92 @@ agent: orchestrator
 Requests to the gateway carry the id of their span, so a trace can be joined to the gateway's usage log: see
 [operations.md](operations.md#joining-a-trace-to-the-gateways-usage-log).
 
+## Runs and workflows
+
+A **run** is one piece of work that the platform did for someone: a chat turn, or a workflow. Both are rows of the same
+table, `runs`, which says who it ran as, what started it, how it ended, when, and what it used.
+
+| | Chat turn | Workflow run |
+|---|---|---|
+| `kind`, `name` | `chat`, `orchestrator` | `workflow`, the workflow's name |
+| `version` | empty: the trace has the version of each prompt | the workflow's |
+| `trigger` | `chat` for the page, `api` for the tool API | `manual` for an admin, `api` for a program |
+| Details | its trace, by `turn_id`. The run has the same id as the turn | its rows in `steps` |
+| After a restart | failed | resumed |
+
+`runs_as_kind` is `person` or `api_key`, and `runs_as` the email or the key's name.
+
+A chat turn is recorded as a run, but not run by the workflow runner. Its tokens are the sum of its model calls
+and its calls to the apps data agent.
+Turns from before this table existed have no run.
+
+### The workflow runner
+
+A workflow is an ordered list of named async functions
+([`workflows.py`](../apps/agent-chat/src/agent_chat/workflows.py)). Each step gets the run's parameters and the results
+of the steps before it. [`example_workflow.py`](../apps/agent-chat/tests/example_workflow.py) is a small one from
+the tests. The server itself has no workflows yet: each must be passed to `workflows.register` before it starts.
+
+An admin may start any workflow. A program may start only those that have its key's name in `allowed_api_keys`, which is
+in lower case and empty unless the workflow says otherwise.
+
+```mermaid
+stateDiagram-v2
+  [*] --> queued: started
+  queued --> running
+  running --> running: next step, or another attempt
+  running --> succeeded: last step done
+  running --> failed: a step is out of attempts
+  running --> resuming: server restarts
+  resuming --> running: from the first unfinished step
+  resuming --> failed: may not go on
+  succeeded --> [*]
+  failed --> [*]
+```
+
+`resuming` is only in this picture: in the table the run stays `running`.
+
+- **Every attempt is a row in `steps`**, with its input, output, error and times.
+- **Attempts, waiting time and time limit are set per step.** By default a step gets 3 attempts of 60 seconds each, with
+  1 second before the second attempt and 2 before the third. A step that raises `GiveUp` isn't tried again.
+- **Results are stored whole or not at all.** A step's result must be JSON of at most 256 Ki characters; anything else
+  fails the step without another attempt. The same limit goes for the parameters. A step's recorded input is only for
+  reading, so one over the limit is left out.
+- **Starting twice is safe with an idempotency key.** The same caller, workflow and key give the run that exists
+  already, also when it has failed or the parameters differ. Without a key, every request starts a new run.
+
+### After a restart
+
+When the server starts, it goes on with every workflow run that is still `queued` or `running`. Steps that succeeded are
+not repeated; their stored results are used. The step that was cut short is marked `interrupted` and **runs again from
+its beginning**, which doesn't count as one of its attempts. So a step with an effect in another system must not assume
+that it is the first try: it should send its idempotency key along, or check first. The key is the same in every
+attempt.
+
+A run fails instead of going on when:
+
+- its workflow is gone, or has another version than the one that started the run
+- whoever it runs as could no longer start it: a person who is no longer an admin or allowed to sign in, a removed
+  API key, or one that the workflow no longer names
+- the same step was cut short 3 times, as it may be what brings the server down
+
+### Endpoints
+
+| Request | For | Answer |
+|---|---|---|
+| `GET /api/runs?kind=&status=` | signed-in people: their own runs; admins: everyone's | the newest 200, without parameters and steps |
+| `GET /api/runs/<id>` | the same | the run with its parameters and every attempt at its steps, else `404` |
+| `POST /api/workflows/<name>/runs` | admins, from the platform's own pages; programs whose API key the workflow names | `202` with `runId` and `status`; `200` for a run that exists already; `400` for parameters that are too large; `404` for a workflow that doesn't exist or that the program may not start |
+| `DELETE /api/runs/<id>` | admins, from the platform's own pages | `200` once the workflow run and its steps are deleted; `409` while it is queued or running; `404` for a chat turn's run, which is deleted with its conversation |
+
+```
+POST /api/workflows/<name>/runs
+Authorization: Bearer <key from API_KEYS>
+{ "parameters": { ... }, "idempotencyKey": "optional, at most 200 characters" }
+```
+
+A program can't read runs. To see how far its run is, it can send the same request again with the same idempotency key.
+
 ## Prompt versions
 
 Admins edit the agents' prompts at `/admin/prompts`. Every save, reset or restore adds a new version, and the newest one
@@ -180,6 +272,8 @@ erDiagram
   conversations ||--o{ turns : "has"
   turns ||--o{ spans : "has"
   spans |o--o{ spans : "parent_id"
+  turns |o--o| runs : "a chat turn's"
+  runs ||--o{ steps : "has"
   conversations {
     text id PK
     text owner "email, or api:name"
@@ -214,6 +308,40 @@ erDiagram
     integer started_at
     integer ended_at
   }
+  runs {
+    text id PK "for a chat turn, the turn's id"
+    text kind "chat, workflow"
+    text name
+    text version
+    text trigger "chat, api, manual"
+    text runs_as_kind "person, api_key"
+    text runs_as "email or name"
+    text runs_as_subject "a person's id at the provider"
+    text parameters "JSON"
+    text idempotency_key "the caller's"
+    text turn_id FK
+    text status "queued, running, succeeded, failed, cancelled"
+    text error
+    bigint input_tokens
+    bigint output_tokens
+    bigint created_at
+    bigint started_at
+    bigint ended_at
+  }
+  steps {
+    text id PK
+    text run_id FK
+    text name
+    integer position "1 is the first"
+    integer attempt "1 is the first"
+    text idempotency_key "run and step"
+    text status "running, succeeded, failed, interrupted"
+    text input "JSON"
+    text output "JSON"
+    text error
+    bigint started_at
+    bigint ended_at
+  }
   prompt_versions {
     integer id PK
     text key "agent and field"
@@ -224,14 +352,19 @@ erDiagram
   }
 ```
 
-Times are milliseconds since 1970 (UTC). Deleting a conversation deletes its turns and spans. `parent_id` is not a
-declared foreign key. `prompt_versions` has no link in the schema either: a trace names the versions in its attributes.
+Times are milliseconds since 1970 (UTC). Deleting a conversation deletes its turns, their spans and their runs. Deleting
+a workflow run deletes its steps. `parent_id` is not a declared foreign key. `prompt_versions` has no link in the schema
+either: a trace names the versions in its attributes.
 
 ## Limits of the current deployment
 
 - **One pod only.** Running turns are kept in memory and SQLite is a local file. A second pod wouldn't know the first
   one's turns or conversations. Scaling out needs a shared store for both.
-- **A restart ends running turns.** They are marked as failed, with "the server restarted during this turn".
+  The old process must also stop before a new one starts: a starting server resumes every unfinished workflow run, even
+  one that another process is still working on.
+- **A restart ends running turns.** They are marked as failed, with "the server restarted during this turn". Workflow
+  runs [go on](#after-a-restart).
 - **`DATA_DIR` must be persistent.** In the vibe environment only `/data` is.
-- **Nothing is cleaned up.** Conversations and traces stay until someone deletes the conversation.
+- **Nothing is cleaned up.** Conversations and traces stay until someone deletes the conversation, and workflow runs
+  until an admin deletes them.
 - **One image per repo.** The vibe environment deploys one, so the server's image also holds the pages.

@@ -1,5 +1,5 @@
 """Stand-ins for what the app calls over HTTP: nexos.ai's models, the MCP gateway, business-context-service and the
-sign-in provider."""
+sign-in provider. Also a workflow whose steps do what a test wants."""
 
 import asyncio
 import json
@@ -9,6 +9,7 @@ from base64 import b64encode, urlsafe_b64encode
 from collections.abc import AsyncIterator, Callable
 from contextvars import ContextVar
 from hashlib import sha256
+from inspect import isawaitable
 from typing import Any
 from urllib.parse import parse_qs, quote, urlencode
 
@@ -19,6 +20,8 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+
+from agent_chat.workflows import Step, StepContext, Workflow
 
 _asking: ContextVar[str] = ContextVar("asking", default="")  # the `sub` of the assertion a request came with
 
@@ -95,9 +98,27 @@ class World:
         self.discovery: dict[str, Any] = {}  # instead of the document's usual entries; None leaves one out
         self.provider_status = 0  # an error for every call
         self.codes: dict[str, dict[str, str]] = {}  # what the browser was sent with, by the code it got
+        self.errand: dict[str, Callable[[StepContext], Any]] = {}  # what a step of ERRAND does; may return an awaitable
+        self.errand_steps: list[StepContext] = []  # what its steps were called with
 
 
 world = World()
+
+
+def _errand(name: str, **settings: Any) -> Step:
+    async def run(context: StepContext) -> Any:
+        world.errand_steps.append(context)
+        result = world.errand.get(name, lambda _: f"{name} done")(context)
+        return await result if isawaitable(result) else result
+
+    return Step(name, run, **settings)
+
+
+ERRAND = Workflow(
+    "errand",
+    "1",
+    (_errand("fetch", backoff_s=0.01), _errand("send", attempts=2, backoff_s=0.01, timeout_s=0.3), _errand("report")),
+)
 app = FastAPI(lifespan=lambda _: gateway.session_manager.run())
 
 

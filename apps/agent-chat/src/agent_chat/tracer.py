@@ -61,12 +61,14 @@ class Tracer:
     owner: str
     source: Literal["ui", "api"]
     question: str
+    subject: str | None = None
+    """The sign-in provider's id for the person who asked."""
     turn_id: str = field(default_factory=lambda: str(uuid4()))
     cancelled: str = db.RESTARTED
     """Why the turn is cancelled, when it is: the server is stopping, unless the Stop button says otherwise."""
 
     def __post_init__(self) -> None:
-        db.insert_turn(self.turn_id, self.conversation_id, self.owner, self.source, self.question)
+        db.insert_turn(self.turn_id, self.conversation_id, self.owner, self.source, self.question, self.subject)
 
     @contextmanager
     def span(
@@ -83,9 +85,14 @@ class Tracer:
         try:
             yield span
         except BaseException as error:
-            db.finish_span(span.id, span.output, self._error_text(error), span.attrs)
+            self._finish_span(kind, span, self._error_text(error))
             raise
-        db.finish_span(span.id, span.output, None, span.attrs)
+        self._finish_span(kind, span, None)
+
+    def _finish_span(self, kind: str, span: Span, error: str | None) -> None:
+        db.finish_span(span.id, span.output, error, span.attrs)
+        if kind in ("model", "external"):  # an agent's tokens are those of its model calls
+            db.add_usage(self.turn_id, span.attrs.get("inputTokens") or 0, span.attrs.get("outputTokens") or 0)
 
     def traceparent(self, span: Span) -> str:
         """The span as W3C trace context: the turn is the trace. A parent id is half as long as our span ids, so it is
@@ -93,7 +100,8 @@ class Tracer:
         return f"00-{UUID(self.turn_id).hex}-{UUID(span.id).hex[:16]}-01"
 
     def finish(self, answer: str | None, error: BaseException | None = None) -> None:
-        db.finish_turn(self.turn_id, answer, self._error_text(error) if error else None)
+        stopped = isinstance(error, asyncio.CancelledError) and self.cancelled != db.RESTARTED
+        db.finish_turn(self.turn_id, answer, self._error_text(error) if error else None, stopped)
 
     def _error_text(self, error: BaseException) -> str:
         return self.cancelled if isinstance(error, asyncio.CancelledError) else error_text(error)

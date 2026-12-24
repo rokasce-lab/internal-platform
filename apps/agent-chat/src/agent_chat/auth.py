@@ -1,4 +1,4 @@
-"""Sessions: who signed in at the provider (oidc.py), in a signed cookie; and the tool API's keys.
+"""Sessions: who signed in at the provider (oidc.py), in a signed cookie; and programs' API keys.
 
 The app reaches the MCP gateway with service accounts (G32, G34), or names the person to it (delegation.py).
 """
@@ -95,7 +95,11 @@ def current_user(request: Request) -> User | None:
     if not session or not oidc.allowed(session["email"]):
         return None
     email = session["email"]
-    return User(email, email in {admin.lower() for admin in settings.names("ADMIN_EMAILS")}, session["sub"])
+    return User(email, is_admin(email), session["sub"])
+
+
+def is_admin(email: str) -> bool:
+    return email in {admin.lower() for admin in settings.names("ADMIN_EMAILS")}
 
 
 async def _signed_in(request: Request) -> User:
@@ -114,6 +118,16 @@ async def own_pages_only(request: Request) -> None:
 SignedIn = Annotated[User, Depends(_signed_in)]
 
 
+async def _admin(user: SignedIn) -> User:
+    """404 for everyone else, so that the existence of what is behind it isn't advertised."""
+    if not user.is_admin:
+        raise HTTPException(404, "Not found.")
+    return user
+
+
+Admin = Annotated[User, Depends(_admin)]
+
+
 def return_path(target: str | None) -> str:
     """Where to go after signing in: a plain path of this site (/business-context/), perhaps with what is open on that
     page (#/products/acme), else the chat."""
@@ -122,7 +136,7 @@ def return_path(target: str | None) -> str:
 
 @dataclass(frozen=True)
 class ApiCaller:
-    """A program asking through the tool API, known by the name of its API key."""
+    """A program using the tool API or starting a workflow, known by the name of its API key."""
 
     name: str
 
@@ -133,7 +147,7 @@ class ApiCaller:
 
 
 def api_caller(request: Request) -> ApiCaller | None:
-    """For the tool API (G33): whose API key the request has, or None."""
+    """For the tool API (G33) and starting workflows: whose API key the request has, or None."""
     scheme, _, key = request.headers.get("authorization", "").partition(" ")
     if scheme != "Bearer" or not key.strip():
         return None

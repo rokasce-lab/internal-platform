@@ -68,10 +68,12 @@ Models: nexos.ai, one model for every agent, unless its file names another.
 
 | In `apps/agent-chat/src/agent_chat` | |
 |---|---|
-| `oidc.py`, `auth.py` | sign-in at the OpenID Connect provider; the session cookie and the tool API's keys |
+| `oidc.py`, `auth.py` | sign-in at the OpenID Connect provider; the session cookie and programs' API keys |
 | `main.py` | the app: sign-in, conversations, traces, the pages' files |
 | `chat.py` | asking a question: the page's stream and the tool API |
 | `runs.py` | chat turns that go on when the request is cut |
+| `workflows.py` | fixed jobs of several steps, resumed after a restart |
+| `run_api.py` | reading and deleting the records of runs, starting a workflow |
 | `manifests.py` | loads and checks the agents' files in [`agents/`](agents): default prompts, gateway accounts, allowed tools |
 | `inventory.py` | the list of every agent, for admins and `INVENTORY_READERS` at `/api/agents` |
 | `definitions.py` | the orchestrator's default prompt |
@@ -80,7 +82,7 @@ Models: nexos.ai, one model for every agent, unless its file names another.
 | `delegation.py` | the signed assertion that names the person to the MCP gateway |
 | `loop.py` | one agent run: model call, tool calls, repeat |
 | `messages.py` | the chat page's message format (the AI SDK's UI messages and stream) |
-| `tracer.py`, `db.py` | traces and conversations in SQLite |
+| `tracer.py`, `db.py` | traces, conversations and runs in SQLite |
 | `business_context.py` | the pass-through to business-context-service |
 
 - **Sign-in:** at an OpenID Connect provider, for people on an allowlist in this app; with no allowlist set, nobody can sign in. Sessions last 12 hours. See [identity](docs/identity.md#signing-in).
@@ -91,6 +93,7 @@ Models: nexos.ai, one model for every agent, unless its file names another.
 - **Traces:** every turn is stored with its full contents and shown at `/debug`: people see their own, `ADMIN_EMAILS` see all. Only its owner can ask in a conversation. They [join to the gateway's usage log](docs/operations.md#joining-a-trace-to-the-gateways-usage-log) by request id.
 - **Agents:** one reviewed file each in [`agents/`](agents). A mistake in one, or a missing key, stops the server at startup. See [agents](docs/agents.md).
   - *Migrating:* the `MCP_TOOL_PREFIX_*` variables are gone. If an environment set another prefix, [move it into the agent's file](docs/agents.md#migrating-from-mcp_tool_prefix_) before deploying.
+- **Runs:** every chat turn and workflow run is recorded with who it ran as, how it ended and what it used. Workflow runs also have their steps, and go on after a restart. See [runs and workflows](docs/architecture.md#runs-and-workflows).
 - **Prompts:** admins edit them at `/admin/prompts`, with versions. See [prompt versions](docs/architecture.md#prompt-versions).
 - **One pod only:** running turns are kept in memory. See [limits](docs/architecture.md#limits-of-the-current-deployment).
 

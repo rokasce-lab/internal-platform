@@ -4,6 +4,7 @@ from pathlib import Path
 import httpx
 import pytest
 import standins
+from example_workflow import WORD_COUNT
 
 GATEWAY_KEYS = {"MCP_KEY_FINANCE": "mcpk_finance", "MCP_KEY_NORDSEC_BASE": "mcpk_base"}
 
@@ -18,17 +19,20 @@ def ui(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="session")
-def addresses(ui: Path) -> tuple[str, str]:
+def addresses(ui: Path, tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("UI_DIR", str(ui))
         for name, value in GATEWAY_KEYS.items():  # the server doesn't start without its agents' keys
             patch.setenv(name, value)
         for name in ("MCP_GATEWAY_CREDENTIAL", "NEXOS_APPS_AGENT_ID"):
             patch.delenv(name, raising=False)
-        from agent_chat import chat, main, runs
+        patch.setenv("DATA_DIR", str(tmp_path_factory.mktemp("start")))  # opened when the server starts
+        from agent_chat import chat, main, runs, workflows
 
         runs.KEEP_ALIVE_S = 0.2
         chat.AGENT_WAIT_S = 1.0
+        workflows.register(WORD_COUNT)
+        workflows.register(standins.ERRAND)
         return standins.serve(main.app), standins.serve(standins.app)
 
 
