@@ -138,7 +138,8 @@ def test_the_people_on_the_list_may_sign_in_until_they_are_taken_off(
 def test_nobody_signs_in_while_nobody_is_allowed(
     visitor: httpx.Client, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from agent_chat import main, runs
+    from agent_chat import main
+    from agent_chat.run import runs
 
     async def nothing() -> None: ...
 
@@ -317,7 +318,7 @@ def test_pages(visitor: httpx.Client) -> None:
 
 
 def test_people_see_their_own_conversations_and_admins_everyones(ana: httpx.Client) -> None:
-    from agent_chat import db
+    from agent_chat.core import db
 
     db.create_conversation("a", "ana@example.com", "Ana's")
     db.create_conversation("b", "bo@example.com", "Bo's")

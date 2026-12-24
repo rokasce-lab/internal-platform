@@ -7,6 +7,7 @@ import standins
 from example_workflow import WORD_COUNT
 
 GATEWAY_KEYS = {"MCP_KEY_FINANCE": "mcpk_finance", "MCP_KEY_NORDSEC_BASE": "mcpk_base"}
+USE_CASES = Path(__file__).resolve().parent / "fixtures/use_cases"
 
 
 @pytest.fixture(scope="session")
@@ -27,7 +28,10 @@ def addresses(ui: Path, tmp_path_factory: pytest.TempPathFactory) -> tuple[str, 
         for name in ("MCP_GATEWAY_CREDENTIAL", "NEXOS_APPS_AGENT_ID"):
             patch.delenv(name, raising=False)
         patch.setenv("DATA_DIR", str(tmp_path_factory.mktemp("start")))  # opened when the server starts
-        from agent_chat import chat, main, runs, workflows
+        patch.setenv("USE_CASES_DIR", str(USE_CASES))  # loaded when the server starts
+        from agent_chat import main
+        from agent_chat.entrypoints import chat
+        from agent_chat.run import runs, workflows
 
         runs.KEEP_ALIVE_S = 0.2
         chat.AGENT_WAIT_S = 1.0

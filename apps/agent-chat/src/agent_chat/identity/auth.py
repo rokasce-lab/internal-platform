@@ -13,7 +13,8 @@ from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Request, Response
 
-from . import oidc, settings
+from ..core import settings
+from . import oidc
 
 COOKIE = "agent_chat_session"
 MAX_AGE_S = 60 * 60 * 12

@@ -1,25 +1,21 @@
-"""One agent run: call the model, run the tools it asks for (one step's tools in parallel), repeat until it answers.
+"""The model gateway's client: one streamed model call through nexos.ai's OpenAI-compatible API, what a tool is to the
+model, and the call to an agent hosted in nexos.ai. The loop that makes the calls is run/loop.py."""
 
-Every model call goes out through nexos.ai's OpenAI-compatible API. Every agent uses the same model unless its file names
-another, so the eval comparison measures the harness, not the model (decision G11).
-"""
-
-import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+import httpx
 from openai import AsyncOpenAI
 
-from . import settings
-from .messages import Emit, assistant, clean
-from .tracer import Span, Tracer, error_text
+from ..core import settings
+from ..core.messages import Emit, assistant, clean
+from ..core.tracer import Span, Tracer
 
-
-class NoDataAccess(Exception):
-    """Whoever asked may not use the agents. Ends the turn: the model could only guess at an answer."""
+if TYPE_CHECKING:  # named in a signature only: this layer imports nothing from `run`
+    from ..run.manifests import ExternalAgent
 
 
 @dataclass
@@ -45,61 +41,6 @@ class Result:
     """The last step's text: empty when the run ended on its step limit."""
     input_tokens: int = 0
     output_tokens: int = 0
-
-
-async def run_agent(
-    tracer: Tracer,
-    span_id: str,
-    instructions: str,
-    history: list[dict[str, Any]],
-    tools: list[Tool],
-    max_steps: int,
-    emit: Emit,
-    model: str | None = None,
-) -> Result:
-    """With the platform's model, unless another is named."""
-    messages = [{"role": "system", "content": instructions}, *history]
-    by_name = {tool.name: tool for tool in tools}
-    result = Result()
-    model = model or settings.required("NEXOS_MODEL_ID")
-
-    async def run_tool(call: dict[str, Any]) -> dict[str, Any]:
-        id, name = call["id"], call["function"]["name"]
-        arguments = _arguments(call["function"]["arguments"])
-
-        def show(output: Any, **more: Any) -> None:
-            emit({"type": "tool-output-available", "toolCallId": id, "output": output, **more})
-
-        try:
-            with tracer.span(
-                "tool", name, span_id, call["function"]["arguments"] if arguments is None else arguments
-            ) as span:
-                if arguments is None:
-                    raise ValueError("The arguments must be a JSON object.")
-                if name not in by_name:
-                    raise ValueError(f"There is no tool {name}.")
-                tool = by_name[name]
-                span.output = await tool.run(arguments, span, lambda output: show(output, preliminary=True))
-            show(span.output)
-            content = tool.output_text(span.output)
-        except NoDataAccess:
-            raise
-        except Exception as error:  # the model reads what went wrong and decides what to do
-            content = error_text(error)
-            emit({"type": "tool-output-error", "toolCallId": id, "errorText": content})
-        return {"role": "tool", "tool_call_id": id, "content": content}
-
-    async with AsyncOpenAI(base_url=settings.nexos_api_url(), api_key=settings.required("NEXOS_API_KEY")) as client:
-        for _ in range(max_steps):
-            emit({"type": "start-step"})
-            message = await _call_model(client, model, tracer, span_id, messages, by_name, result, emit)
-            result.text = message["content"] or ""
-            calls = message.get("tool_calls", [])
-            messages += [message, *await asyncio.gather(*map(run_tool, calls))]
-            emit({"type": "finish-step"})
-            if not calls:
-                break
-    return result
 
 
 def _arguments(text: str) -> dict[str, Any] | None:
@@ -190,3 +131,24 @@ async def _call_model(
             }
         )
     return message
+
+
+async def _call_external(agent: ExternalAgent, request: dict[str, Any]) -> dict[str, Any]:
+    """A nexos agent is called on the chat completions endpoint with the agent id as `model`, authenticated with an
+    agent-scope key in `X-Api-Key` (not the model key). Same call as legal-monitor/app/triage.py."""
+    key = settings.optional(agent.http.api_key_env)
+    if not key:
+        raise RuntimeError(f"No nexos agent API key ({agent.http.api_key_env}) is configured for the {agent.label}.")
+    base = settings.nexos_api_url()
+    url = base + ("/chat/completions" if base.endswith("/v1") else "/v1/chat/completions")
+    async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=30)) as client:
+        answer = await client.post(url, json=request, headers={"X-Api-Key": key})
+    if not answer.is_success:
+        raise RuntimeError(f"{agent.label} returned HTTP {answer.status_code}: {answer.text[:500]}")
+    try:
+        response = answer.json()
+        if response["choices"][0]["message"]["content"].strip():
+            return response
+    except ValueError, LookupError, TypeError, AttributeError:
+        pass  # not the shape of an answer
+    raise RuntimeError(f"{agent.label} returned no answer: {answer.text[:500]}")

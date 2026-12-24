@@ -3,7 +3,8 @@ variables, never their values."""
 
 from typing import Any, get_args
 
-from . import manifests, prompts, settings
+from ..core import settings
+from . import manifests, prompts
 from .manifests import Agent, DomainAgent, EntryPoint
 
 
@@ -66,7 +67,7 @@ def _entry(agent: Agent, current: dict[str, prompts.Prompt]) -> dict[str, Any]:
 
 
 def _credential(agent: Agent, entry_point: EntryPoint) -> dict[str, str | None]:
-    """What the gateway gets in turns from there (agents.py), and the variable it is made from."""
+    """What the gateway gets in turns from there (gateways/mcp.py), and the variable it is made from."""
     if not isinstance(agent, DomainAgent):
         return {"mode": "own-identity", "variable": None}  # the hosted agent's, at nexos.ai
     if entry_point == "tool_api":

@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from agent_chat.workflows import Step, StepContext, Workflow
+from agent_chat.run.workflows import Step, StepContext, Workflow
 
 _asking: ContextVar[str] = ContextVar("asking", default="")  # the `sub` of the assertion a request came with
 

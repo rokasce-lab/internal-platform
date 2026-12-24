@@ -31,6 +31,11 @@ def agents_dir() -> Path:
     return Path(optional("AGENTS_DIR", "../../agents"))
 
 
+def use_cases_dir() -> Path:
+    """The folder with the use cases (run/use_cases.py)."""
+    return Path(optional("USE_CASES_DIR", "../../use_cases"))
+
+
 def nexos_api_url() -> str:
     return optional("NEXOS_API_URL", "https://api.nexos.ai/v1").rstrip("/")
 

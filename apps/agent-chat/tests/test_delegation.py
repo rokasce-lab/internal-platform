@@ -18,8 +18,9 @@ from cryptography.hazmat.primitives.serialization import BestAvailableEncryption
 from standins import AUDIENCE, World, call
 from test_chat import KEY, ask, question
 
-from agent_chat import db, delegation
-from agent_chat.oidc import Person
+from agent_chat.core import db
+from agent_chat.identity import delegation
+from agent_chat.identity.oidc import Person
 
 ANA, BO = "id-of-ana@example.com", "id-of-bo@example.com"
 

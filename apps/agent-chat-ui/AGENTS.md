@@ -2,7 +2,7 @@
 
 All the pages of internal-platform: one React single-page app on Aurora ReactKit, served by `apps/agent-chat`. `src/App.tsx`
 picks the page from the address; `src/Sidebar.tsx` is the menu on every page. A new page needs an entry in both, and a
-route for its address in the server's `main.py`.
+route for its address in the server's `entrypoints/pages.py`.
 
 `src/business-context/` is the admin page of business-context-service (its own repo, a separate service). It calls the
 service at `/business-context/api/v1`; agent-chat passes that on and says who is asking.

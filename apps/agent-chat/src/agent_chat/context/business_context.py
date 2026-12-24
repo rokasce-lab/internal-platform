@@ -14,7 +14,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
-from . import auth, settings
+from ..core import settings
+from ..identity import auth
 
 log = logging.getLogger("uvicorn.error")
 router = APIRouter()

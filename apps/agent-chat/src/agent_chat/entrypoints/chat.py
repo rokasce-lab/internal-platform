@@ -8,10 +8,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import auth, db, runs, settings
-from .agents import run_turn
-from .messages import STREAM_HEADERS, Answer, Chunk, text_of, user_message
-from .tracer import Tracer, error_text
+from ..core import db, settings
+from ..core.messages import STREAM_HEADERS, Answer, Chunk, text_of, user_message
+from ..core.tracer import Tracer, error_text
+from ..identity import auth
+from ..run import runs
+from ..run.agents import run_turn
 
 router = APIRouter()
 
