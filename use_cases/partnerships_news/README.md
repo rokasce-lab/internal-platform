@@ -93,7 +93,7 @@ The run's result is what its last step, `deliver`, stored. This is the contract 
     }
   ],
   "not_searched": ["c-1"],
-  "counts": {"collected": 7, "duplicates": 2, "off_topic": 2, "unclassified": 1, "low_score": 1, "kept": 1, "not_searched": 1}
+  "counts": {"collected": 5, "duplicates": 1, "off_topic": 1, "unclassified": 1, "low_score": 1, "kept": 1, "not_searched": 1}
 }
 ```
 
@@ -186,7 +186,7 @@ curl -sS "$PLATFORM/api/runs/$RUN" -H "Authorization: Bearer $KEY"
       "position": 4,
       "attempt": 1,
       "status": "succeeded",
-      "output": {"source": "model-search", "since": "2026-12-17", "events": ["..."], "not_searched": [], "counts": {"...": 0}}
+      "output": {"source": "model-search", "since": "2026-12-17", "events": ["..."], "not_searched": ["c-1"], "counts": {"...": 0}}
     }
   ]
 }
