@@ -23,6 +23,7 @@ use_cases/
     ├── tasks/          what the steps do
     ├── sources/        where the data comes from
     ├── checks/         what must hold before a result counts
+    ├── tuning.yaml     settings: values that decide what a run delivers
     └── README.md       what it does, its parameters, result and settings
 ```
 
@@ -85,7 +86,7 @@ From the platform, only what these three packages name in their `__all__`, impor
 
 | Package | For | Offers today |
 |---|---|---|
-| `agent_chat.run` | defining and registering workflows | `Workflow`, `Step`, `StepContext`, `GiveUp`, `RunsAs`, `register` |
+| `agent_chat.run` | defining and registering workflows, and declaring their settings files | `Workflow`, `Step`, `StepContext`, `GiveUp`, `RunsAs`, `Settings`, `register` |
 | `agent_chat.gateways` | calling a model or a gateway tool | `complete`, `Completion`: one plain model call, with the platform's key. No gateway tools yet |
 | `agent_chat.connectors` | clients for systems reached directly | nothing yet |
 
@@ -113,7 +114,12 @@ on, listed in [`pyproject.toml`](../apps/agent-chat/pyproject.toml).
   agents so far; the first use case that needs it adds what it needs to `agent_chat.gateways`.
 - **A step that does many things of one kind keeps each with `context.once`**, so that another attempt, also after a
   restart, does only what is left: see [after a restart](../docs/architecture.md#after-a-restart).
-- **Settings are the use case's own environment variables**, with its name in front, listed in its README.
+- **Values that decide what a run delivers are settings files** in the folder, declared on the workflow with
+  `Settings` and a schema. The platform reads and checks them when the server starts, a step gets them as
+  `context.settings[name]`, and each run keeps a copy with the file's hash: see
+  [a workflow's settings](../docs/architecture.md#a-workflows-settings).
+- **What a deployment chooses is an environment variable** with the use case's name in front, such as which programs may
+  start it or which model it uses, listed in its README.
 - **Tests go with the server's**, in [`apps/agent-chat/tests`](../apps/agent-chat/tests): see
   [adding a use case](../docs/adding-a-use-case.md#8-test-it-with-the-servers-tests).
 - **An example that runs:** the tests have a small use case in

@@ -36,7 +36,8 @@ you rarely need them.
 ## Use cases
 
 A [use case](../use_cases/README.md) reads its own environment variables, which start with its name. Its README has the
-list.
+list. Values that decide what its workflow delivers, such as a score to keep, are not environment variables: they are
+[settings files](architecture.md#a-workflows-settings) in its folder.
 
 | Use case | Variables | Where they are described |
 |---|---|---|

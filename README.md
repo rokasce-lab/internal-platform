@@ -109,6 +109,7 @@ apps/agent-chat/src/agent_chat/
 | `prompts.py` | the prompts as admins edited them at `/admin/prompts`, with versions |
 | **`context/`** | |
 | `business_context.py` | the pass-through to business-context-service |
+| `workflow_settings.py` | a workflow's settings: files in its use case's folder, checked at startup, with a version that each run records |
 | **`gateways/`** | |
 | `mcp.py` | the connection to the MCP gateway and the tools an agent may use there |
 | `model.py` | one model call through nexos.ai, the call to an agent hosted there, and the plain model call for a workflow's step |

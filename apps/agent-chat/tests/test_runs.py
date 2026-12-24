@@ -415,7 +415,7 @@ def test_what_a_workflow_must_have() -> None:
 def the_run(client: httpx.Client) -> dict[str, Any]:
     [listed] = client.get("/api/runs").json()["runs"]
     run = client.get(f"/api/runs/{listed['id']}").json()
-    assert run == listed | {"parameters": {}, "steps": []}
+    assert run == listed | {"parameters": {}, "context": [], "steps": []}
     return run
 
 

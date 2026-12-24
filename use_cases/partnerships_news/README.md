@@ -25,10 +25,10 @@ flowchart LR
 
 | Step | What it does | Code |
 |---|---|---|
-| `collect` | Checks the parameters. Asks the news source for recent articles about each company, and keeps the first 5 per company that have a title and an `http` or `https` address and are not dated before `since` | [`tasks/collect.py`](tasks/collect.py), [`sources/`](sources), [`checks/articles.py`](checks/articles.py) |
+| `collect` | Checks the parameters. Asks the news source for recent articles about each company, and keeps the first 5 per company (`articles_per_company`) that have a title and an `http` or `https` address and are not dated before `since` | [`tasks/collect.py`](tasks/collect.py), [`sources/`](sources), [`checks/articles.py`](checks/articles.py) |
 | `dedup` | Drops an article that the run already has for the same company, by address or by title, both compared loosely: `http://www.news.example/a/?utm_source=mail` is `https://news.example/a`, and `ACME: new CFO!` is `Acme new CFO` | [`tasks/dedup.py`](tasks/dedup.py) |
 | `classify` | One model call per article: is it about this company and not a namesake, which event type is it, how useful is it from 0 to 100, and why in one line | [`tasks/classify.py`](tasks/classify.py), [`checks/verdicts.py`](checks/verdicts.py) |
-| `deliver` | Keeps the events that score 60 or more, the highest first, and counts what became of the rest | [`tasks/deliver.py`](tasks/deliver.py) |
+| `deliver` | Keeps the events that score 60 or more (`keep_score`), the highest first, and counts what became of the rest | [`tasks/deliver.py`](tasks/deliver.py) |
 
 Good to know:
 
@@ -36,7 +36,8 @@ Good to know:
   is asked for each.
 - **The event types are one list**, in [`event_types.yaml`](event_types.yaml). The model is shown the list with each
   description, and a reply with any other type is not accepted. `lost_partner_change` is offered and accepted only for a
-  company with the status `lost_partner`. Change the list there, and nowhere else.
+  company with the status `lost_partner`. Change the list there, and nowhere else. The platform reads and checks it
+  when the server starts, as one of [the settings](#settings), and each run keeps the list it was judged with.
 - **A reply that can't be read gets one more try**, and so does a request that is refused with an HTTP 400 or 422,
   as a content filter does. The model is told what was wrong with its reply, or just asked again if it said
   nothing. If the second try is no better, the run goes on, however few articles or companies it has: an article is
@@ -63,7 +64,7 @@ Good to know:
 | `companies[].aliases` | up to 10 other names it goes by | none |
 | `companies[].domain` | its website, such as `acmepay.example`, to tell it from a namesake | none |
 | `companies[].status` | what the company is to the team: `target` (wanted as a partner), `partner`, or `lost_partner` (a partner once, and not any more). The model needs it to recognise a `lost_partner_change` | `target` |
-| `since` | articles from this day on, as `YYYY-MM-DD` | 7 days ago (UTC) |
+| `since` | articles from this day on, as `YYYY-MM-DD` | 7 days ago (UTC): `days_back` |
 
 As JSON, a letter outside ASCII, such as `é` or `Ж`, takes 6 characters and an emoji 12.
 
@@ -209,8 +210,23 @@ The endpoints themselves are described in [the platform's architecture](../../do
 
 ## Settings
 
-Environment variables of the server, like the platform's own ([configuration](../../docs/configuration.md)). None is a
-secret: the model calls use the platform's key.
+**What a run delivers** is tuned in two files in this folder. The platform reads them when the server starts, checks
+them (a wrong value stops the server and names the file and the field), and writes their values and the hash of each
+file into every run's `context`, which `GET /api/runs/<id>` returns. A run, also one resumed after a restart, keeps the
+values it started with. A change is a pull request and a deploy ([a workflow's
+settings](../../docs/architecture.md#a-workflows-settings)).
+
+| File | Value | Meaning | Now | Allowed |
+|---|---|---|---|---|
+| [`tuning.yaml`](tuning.yaml) | `keep_score` | events that score this or more are kept | 60 | 0 to 100 |
+| | `articles_per_company` | articles kept for one company | 5 | 1 to 5, so that a step's result fits into a run |
+| | `days_back` | how far back "recent" goes when a run names no `since` | 7 | 1 to 365 |
+| [`event_types.yaml`](event_types.yaml) | | the event types, each with an `id` and a `description` | 10 types | ids of their own. Callers read the ids: rename one only together with them |
+
+The schemas are in [`tuning.py`](tuning.py) and [`event_types.py`](event_types.py).
+
+**Who may start it and which model searches** are environment variables of the server, like the platform's own
+([configuration](../../docs/configuration.md)). None is a secret: the model calls use the platform's key.
 
 | Variable | Meaning | Default | Example |
 |---|---|---|---|
@@ -277,9 +293,11 @@ partnerships_news/
 ├── __init__.py        registers the workflow
 ├── pipeline.py        the workflow: its steps, in order, and who may start it
 ├── parameters.py      what a run is started with, checked
-├── config.py          the settings
+├── config.py          the environment variables
+├── tuning.yaml        the score to keep, articles per company, days back
+├── tuning.py          their schema
 ├── event_types.yaml   the event types: the one list
-├── event_types.py     reads that file
+├── event_types.py     their schema
 ├── asking.py          a question to a model, with one more try
 ├── tasks/             what the steps do: collect, dedup, classify, deliver
 ├── sources/           where the articles come from: the interface, model-search
