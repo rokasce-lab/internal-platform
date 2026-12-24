@@ -61,7 +61,7 @@ This repo was rebuilt from a redacted export. These are missing, and must come f
 
 | To restore | Without it |
 |---|---|
-| `apps/agent-chat/uv.lock` | the image can't be built; the tests run without pinned versions |
+| `apps/agent-chat/uv.lock` | the image can't be built; the tests run without pinned versions. The original is from before `cronsim` was added to `pyproject.toml` for the schedules: run `uv lock` once it is restored |
 | `apps/agent-chat-ui/pnpm-lock.yaml` | the image can't be built |
 | `apps/agent-chat-ui/.npmrc` (the private registry's config) | the pages can't be installed, tested or built |
 | The component path in `.gitlab-ci.yml`, now `PLACEHOLDER-GITLAB-PATH` | the GitLab pipeline can't publish the image |
@@ -77,6 +77,7 @@ Everything was tested against stand-ins only. Go through this in a test environm
 **Start**
 - [ ] The missing files are restored, and the image builds with its tests passing.
 - [ ] There is exactly one pod, and `/data` is persistent. On a deployment the old pod stops before the new one starts.
+      With a second pod, every [scheduled](architecture.md#schedules) run would start twice.
 - [ ] The log has no "Nobody can sign in" warning.
 - [ ] Any tool prefix that was set by variable is in the agent's file: see
       [migrating](agents.md#migrating-from-mcp_tool_prefix_).
@@ -211,9 +212,18 @@ python -m sqlite3 /data/agent-chat.sqlite "
 When the server starts, its log has a line for each workflow run it resumes, and one with the reason for each it
 doesn't.
 
+The runs that a [schedule](architecture.md#schedules) started are at `/api/runs?trigger=schedule`, for admins. Each
+has `scheduledFor`, the slot it is for, and `late`, whether it started
+[late](architecture.md#schedules).
+What became of every slot, also of those that got no run, is at `/api/workflows/<name>/schedule`, for admins: see
+[what became of each slot](architecture.md#what-became-of-each-slot). The log has a warning for each late run, each slot
+that was skipped because the last run was still going, and each gap of slots that got no run. Nobody is told when a
+scheduled run fails: look at `/api/runs?trigger=schedule&status=failed`.
+
 The first start of a version that records who started a run adds three columns to the table of runs and fills them in
 for the rows that are there. Nothing has to be done by hand, and no row is lost: see
-[storage](architecture.md#storage).
+[storage](architecture.md#storage). The first start of a version with schedules adds two more columns and three
+tables in the same way.
 
 ## Everyday tasks
 
@@ -224,7 +234,13 @@ for the rows that are there. Nothing has to be done by hand, and no row is lost:
 | Delete a workflow run | As an admin, once it is over: `DELETE /api/runs/<id>`, which takes its steps and the record of their calls along. There is no page for it yet; in the browser's console on one of the platform's pages: `await fetch('/api/runs/<id>', { method: 'DELETE' })`. Its idempotency key can then start a new run. |
 | Start a workflow | `POST /api/workflows/<name>/runs` with an API key that the workflow names in `allowed_api_keys`, then `GET /api/runs/<id>` with the same key for the result: see [endpoints](architecture.md#endpoints). An admin, or a person the workflow names in `allowed_people`, starts one from the platform's own pages: there is no page for it yet, so in the browser's console, `await fetch('/api/workflows/<name>/runs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })`. |
 | Give a workflow a service identity | Have the gateway's owners issue an account for the workflow, with only its tools. Declare the identity in the use case, set the variable it names to the account's key, and deploy: see [adding a use case](adding-a-use-case.md#4-decide-who-may-start-it-and-what-it-runs-as). |
-| List every workflow, with what it runs as and who may start it | `GET /api/workflows` as an admin or one of `INVENTORY_READERS`: see [the inventory](agents.md#workflows). |
+| List every workflow, with what it runs as, who may start it and when it is next due | `GET /api/workflows` as an admin or one of `INVENTORY_READERS`: see [the inventory](agents.md#workflows). |
+| Run a workflow on a schedule | Give it a service identity, declare `schedule=Schedule(...)` in the use case, and deploy: see [adding a use case](adding-a-use-case.md#4-decide-who-may-start-it-and-what-it-runs-as). Its first run is for the next slot after the deploy. |
+| Stop the scheduled runs | All of them: set `SCHEDULER=off` and restart. The runs that are under way go on. One workflow's: see the next row. |
+| Switch one workflow's schedule off or on | As an admin, `POST /api/workflows/<name>/schedule` with `{"on": false}` or `{"on": true}`. There is no page for it yet; in the browser's console on one of the platform's pages: `await fetch('/api/workflows/<name>/schedule', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"on": false}' })`. No deploy or restart is needed, and a run that is under way goes on. Once it is on again, the newest slot that was skipped runs, late. |
+| See why a scheduled run didn't happen | As an admin, `GET /api/workflows/<name>/schedule`: the [outcome](architecture.md#what-became-of-each-slot) of each slot, and who switched the schedule off or on. |
+| The server doesn't start: "Workflow ... has a schedule and no service identity" | A scheduled run must run as the workflow's own account: declare a `service_identity`. Other messages name what is wrong with the schedule itself: the expression, or the timezone. See [schedules](architecture.md#schedules). |
+| Run a second instance, for a test | Set `SCHEDULER=off` on it, and give it its own `DATA_DIR`. See [limits](architecture.md#limits-of-the-current-deployment). |
 | The server doesn't start: "The service identity ... of the workflow ..." | The message says what is wrong: its variable is not set, or another workflow or an agent has the same variable or name. See [identity](identity.md#runs). |
 | Let a program start the partnerships news | Add its key's name to `PARTNERSHIPS_NEWS_API_KEYS` and restart: see [the use case's settings](../use_cases/partnerships_news/README.md#settings). |
 | Sign everyone out | Change `SESSION_SECRET` and restart. |

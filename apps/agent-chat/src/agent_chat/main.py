@@ -14,7 +14,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .context import business_context
 from .core import settings
 from .entrypoints import admin, chat, conversations, pages, run_api, sign_in
-from .run import manifests, runs, use_cases, workflows
+from .run import manifests, runs, scheduler, use_cases, workflows
 
 log = logging.getLogger("uvicorn.error")
 
@@ -54,6 +54,7 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         log.warning("Nobody can sign in: neither OIDC_ALLOWED_EMAILS nor OIDC_ALLOWED_DOMAIN is set")
     use_cases.load()  # one that can't be imported stops the server here
     workflows.resume_unfinished(run_api.may_still_run)
+    scheduler.start()  # unless SCHEDULER is off; a value that is neither on nor off stops the server here
     yield
     await runs.close()
 

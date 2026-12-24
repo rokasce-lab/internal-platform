@@ -17,6 +17,7 @@ and [agents.md](agents.md).
 | Who may start a workflow | admins, and the programs it names | also the people it names | `run/workflows.py`, `entrypoints/run_api.py` |
 | What a workflow's step can reach | models, with the platform's key. Other systems were to get clients in the platform, each with its own credential | models, and the MCP gateway's tools as what the run runs as. A use case opens no connection of its own: [one way out](architecture.md#one-way-out) | `gateways/mcp.py`: `call_tool`; `run/workflows.py`: `StepContext.call_tool` |
 | Record of a step's calls | none | every model and gateway tool call, with the attempt that made it | `core/tracer.py`: `StepTracer` |
+| Unattended runs | none: someone started every run | a workflow can declare a schedule. The server starts its runs, each as the workflow's service identity, which it must have. An admin can switch a schedule off and on, and what became of each slot is recorded | `run/schedule.py`, `run/scheduler.py`, `entrypoints/admin.py` |
 
 ## The lists of agents and workflows
 
@@ -28,7 +29,9 @@ get no other admin right: put reviewers there. The fields, and what the list can
 
 `GET /api/workflows`, for the same people, lists every registered workflow: its version and steps, who may start it
 (the people's emails for admins only, how many there are for the others), and the service identity that its runs run
-as, with the variable its key is in. A workflow without one runs as whoever starts it. This list has no secrets either.
+as, with the variable its key is in. A workflow without one runs as whoever starts it. For a workflow that runs by
+itself, it has the schedule, the parameters of the scheduled runs, when the next one is due, and whether an admin has
+switched the schedule off (who did, for admins only). This list has no secrets either.
 Check it against the accounts that the gateway's owners issued: one for each workflow with a service
 identity, granted only that workflow's tools.
 
@@ -98,6 +101,13 @@ identity, granted only that workflow's tools.
     results, with the service identity's rights at the gateway, not their own. Name in `allowed_people` and
     `allowed_api_keys` only those who may see what the workflow returns.
 17. **What the gateway grants each service identity has not been checked.** It is the gateway's owners' to set up.
+18. **Nobody is told when a scheduled run fails.** A run that a schedule started is recorded like any other, and only
+    admins can read it: `GET /api/runs?trigger=schedule&status=failed`. There is no alert.
+19. **Two instances would run every scheduled job twice.** Nothing locks a slot between instances: each has its own
+    database. The deployment is one pod, and a second instance needs `SCHEDULER=off`.
+20. **Any admin can switch a schedule off or on,** without a review: `POST /api/workflows/<name>/schedule`, from the
+    platform's own pages. Every change is stored with who made it and when, and switching on can start one late run at
+    once. When a schedule is due and with which parameters is code, and changes only with a pull request and a deploy.
 
 ## Checked only against stand-ins
 
@@ -124,8 +134,9 @@ systems accept it.
 | Can another site make a change with someone's cookie? | `identity/auth.py`: `own_pages_only` | `test_sign_in.py` |
 | Can someone reach another person's conversation? | `entrypoints/conversations.py`: `_visible`; `entrypoints/chat.py`: `chat`, `_run_of` | `test_sign_in.py`, `test_chat.py` |
 | Can someone read another person's or program's run, or start a workflow without the right to? | `entrypoints/run_api.py`: `read_run`, `_reader`, `_starter`; `run/workflows.py`: `open_to` | `test_runs.py`, `test_workflow_identity.py`, `test_partnerships_news.py` |
-| What does a workflow's run run as, and can it become something else? | `run/workflows.py`: `Workflow.runs_as`, `start`, `resume_unfinished`, `_no_longer_runs_as` | `test_workflow_identity.py` |
+| What does a workflow's run run as, and can it become something else? | `run/workflows.py`: `Workflow.runs_as`, `record`, `resume_unfinished`, `_no_longer_runs_as` | `test_workflow_identity.py` |
 | Can a workflow run with another's key, an agent's, or none? | `run/workflows.py`: `register`; `identity/credentials.py`: `ServiceIdentity`, `_gateway_key` | `test_workflow_identity.py` |
+| Who can switch a schedule, and can anything but the scheduler start a run as one? | `entrypoints/admin.py`: `switch_schedule`; `run/workflows.py`: `open_to`; `run/scheduler.py` | `test_schedules.py` |
 | Who can delete a run? | `entrypoints/run_api.py`: `delete_run` | `test_runs.py` |
 | Does a run go on after its starter lost access? | `entrypoints/run_api.py`: `may_still_run`; `run/workflows.py`: `open_to` | `test_runs.py`, `test_workflow_identity.py` |
 | Which credential goes to the gateway? | `gateways/mcp.py`: `_gateway`, `call_tool`; `identity/credentials.py`: `_gateway_key` | `test_chat.py`, `test_delegation.py`, `test_step_calls.py`, `test_workflow_identity.py` |

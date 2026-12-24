@@ -1,13 +1,14 @@
-"""For admins: the lists of agents and of workflows that Security reviews, and the prompts edited at /admin/prompts."""
+"""For admins: the lists of agents and of workflows that Security reviews, each schedule with its switch and what became
+of its slots, and the prompts edited at /admin/prompts."""
 
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, StrictBool
 
 from ..core import settings
 from ..identity import auth
-from ..run import inventory, prompts
+from ..run import inventory, prompts, scheduler
 
 router = APIRouter()
 
@@ -28,6 +29,27 @@ async def list_agents() -> list[dict[str, Any]]:
 @router.get("/api/workflows", dependencies=[Depends(_inventory_reader)])
 async def list_workflows(user: auth.SignedIn) -> list[dict[str, Any]]:
     return inventory.workflows(with_people=user.is_admin)
+
+
+@router.get("/api/workflows/{name}/schedule")
+async def read_schedule(name: str, user: auth.Admin) -> dict[str, Any]:
+    if not (schedule := inventory.schedule(name)):
+        raise HTTPException(404, "Not found.")
+    return schedule
+
+
+class ScheduleSwitch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    on: StrictBool
+
+
+@router.post("/api/workflows/{name}/schedule", dependencies=[own_pages_only])
+async def switch_schedule(name: str, change: ScheduleSwitch, user: auth.Admin) -> dict[str, Any]:
+    """Off: the workflow's slots get no run until it is on again. A run that is under way goes on."""
+    await read_schedule(name, user)  # 404 for a workflow without a schedule
+    scheduler.switch(name, change.on, user.email)
+    return await read_schedule(name, user)
 
 
 class PromptChange(BaseModel):

@@ -15,9 +15,12 @@ with their version. Its steps get that copy, in every attempt and after a restar
 A run records who started it and what it runs as. They are the same unless the workflow declares a service identity:
 then every run of it runs as that, whoever started it (docs/identity.md).
 
+A workflow can declare a schedule (schedule.py). The scheduler then starts its runs (scheduler.py), each started by the
+schedule and running as the workflow's service identity, which it must have.
+
 There is no workflow engine behind this. The rest of the app uses only Workflow, Step, StepContext, GiveUp, RunsAs,
-StartedBy, ServiceIdentity, UnknownWorkflow, register, registered, start and resume_unfinished, which is what a
-durable-execution library would have to provide in its place.
+StartedBy, ServiceIdentity, Schedule, UnknownWorkflow, register, registered, start, record, carry_out and
+resume_unfinished, which is what a durable-execution library would have to provide in its place.
 """
 
 import asyncio
@@ -38,6 +41,7 @@ from ..identity import auth
 from ..identity.credentials import NoDataAccess, RunsAs, ServiceIdentity, StartedBy
 from . import manifests, runs
 from .manifests import DomainAgent
+from .schedule import Schedule
 
 log = logging.getLogger("uvicorn.error")
 
@@ -127,6 +131,7 @@ class Workflow:
     settings: tuple[Settings, ...] = ()  # files in the use case's folder, checked when it is registered
     allowed_people: tuple[str, ...] = ()  # their emails: the people who may start it without being admins
     service_identity: ServiceIdentity | None = None  # what its runs run as, whoever starts them. None: as the starter
+    schedule: Schedule | None = None  # when the scheduler starts a run of it. It then needs a service identity
 
     def __post_init__(self) -> None:
         if not NAME.fullmatch(self.name) or not self.steps:
@@ -135,10 +140,22 @@ class Workflow:
             raise ValueError(f"Workflow {self.name} has two steps with the same name.")
         if len({source.name for source in self.settings}) < len(self.settings):
             raise ValueError(f"Workflow {self.name} has two settings with the same name.")
+        if self.schedule and not self.service_identity:
+            raise ValueError(
+                f"Workflow {self.name} has a schedule and no service identity. Nobody starts a scheduled run, so it "
+                "can't run as its starter: give the workflow a service_identity of its own."
+            )
+        if self.schedule:
+            try:
+                _as_json(self.schedule.parameters, "Its schedule's parameters")
+            except GiveUp as error:
+                raise ValueError(f"Workflow {self.name}: {error}") from None
 
     def open_to(self, started_by: StartedBy) -> bool:
         """Whether they may start it, and have a run that they started resumed: an admin any workflow, another person
-        or a program only one that names them."""
+        or a program only one that names them, and a schedule only the workflow that declares it."""
+        if started_by.kind == "schedule":
+            return self.schedule is not None and started_by.name == self.name
         if started_by.kind == "person":
             return auth.is_admin(started_by.name) or started_by.name in {email.lower() for email in self.allowed_people}
         return started_by.name in self.allowed_api_keys
@@ -147,6 +164,7 @@ class Workflow:
         """What a run that they start runs as."""
         if service := self.service_identity:
             return RunsAs("service", service.name, key_env=service.key_env)
+        assert started_by.kind != "schedule"  # a workflow with a schedule has a service identity
         return RunsAs(started_by.kind, started_by.name, started_by.subject)
 
 
@@ -162,7 +180,8 @@ _loaded: dict[str, tuple[Loaded, ...]] = {}
 def register(workflow: Workflow) -> None:
     """Before the server starts, so that its interrupted runs can be resumed. Reads and checks the workflow's settings:
     a file that is missing, or a value its schema refuses, stops the server and says which file and field. So does what
-    is wrong with its service identity: a key that isn't set, or one that isn't the workflow's alone."""
+    is wrong with its service identity: a key that isn't set, or one that isn't the workflow's alone. A schedule
+    without a service identity has stopped it before this: no such workflow can be made."""
     if _registered.get(workflow.name, workflow) is not workflow:
         raise ValueError(f"There are two workflows called {workflow.name}.")
     if (service := workflow.service_identity) and workflow.name not in _registered:
@@ -197,9 +216,30 @@ def start(
     trigger: Literal["api", "manual"],
     idempotency_key: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
-    """Returns the run, which goes on in the background, and whether it is new: with an idempotency key this starter has
-    used for this workflow before, it is the run from then, whatever the parameters. The run runs as the workflow's
-    service identity if it declares one, else as its starter; who started it is recorded either way."""
+    """Returns the run, which goes on in the background, and whether it is new (`record`)."""
+    run, new = record(name, parameters, started_by, trigger, idempotency_key)
+    if new:
+        carry_out(run)
+        now = db.get_run(run["id"])
+        assert now
+        run = now
+    return run, new
+
+
+def record(
+    name: str,
+    parameters: dict[str, Any],
+    started_by: StartedBy,
+    trigger: Literal["api", "manual", "schedule"],
+    idempotency_key: str | None = None,
+    scheduled_for: int | None = None,
+    late: bool = False,
+) -> tuple[dict[str, Any], bool]:
+    """Stores a run without starting on its steps: that is for `carry_out`, or for the next process if this one stops
+    before. Returns the run and whether it is new: with an idempotency key this starter has used for this workflow
+    before, it is the run from then, whatever the parameters. The run runs as the workflow's service identity if it
+    declares one, else as its starter; who started it is recorded either way. A run that the schedule starts also
+    records the slot it is for (`scheduled_for`, in milliseconds since 1970) and whether it was started `late`."""
     workflow = _registered.get(name)
     if not workflow or not workflow.open_to(started_by):
         raise UnknownWorkflow(name)
@@ -213,12 +253,18 @@ def start(
         context=json.dumps([source.record() for source in _loaded.get(workflow.name, ())]),
         idempotency_key=idempotency_key,
         runs_as=(runs_as.kind, runs_as.name, runs_as.subject),
+        scheduled_for=scheduled_for,
+        late=late if scheduled_for is not None else None,
     )
-    if new:
-        runs.in_background(_carry_out(workflow, id))
     run = db.get_run(id)
     assert run
     return run, new
+
+
+def carry_out(run: dict[str, Any]) -> None:
+    """Starts on the steps of a new run, in the background. The first one begins before this returns, so never inside
+    `db.together`: a run whose record is rolled back must have done nothing."""
+    runs.in_background(_carry_out(_registered[run["name"]], run["id"]))
 
 
 def resume_unfinished(may_run: Callable[[StartedBy], bool]) -> None:
@@ -232,6 +278,8 @@ def resume_unfinished(may_run: Callable[[StartedBy], bool]) -> None:
             problem = f"the server restarted, and there is no workflow {run['name']} any more"
         elif workflow.version != run["version"]:
             problem = f"the server restarted with version {workflow.version} of the workflow, not {run['version']}"
+        elif started_by.kind == "schedule" and not workflow.open_to(started_by):
+            problem = "the server restarted, and the workflow no longer has a schedule"
         elif not workflow.open_to(started_by) or not may_run(started_by):
             problem = f"the server restarted, and {started_by.name} may no longer run this workflow"
         elif gone := _no_longer_runs_as(workflow, run):

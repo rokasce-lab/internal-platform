@@ -31,7 +31,8 @@ def test_a_use_cases_workflow_is_there_when_the_server_has_started(visitor: http
 def test_use_cases_are_loaded_once(addresses: tuple[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("USE_CASES_DIR", str(USE_CASES))
     before = dict(workflows._registered)
-    assert use_cases.load() == use_cases.load() == ["use_cases.greeting"]  # not the folder without __init__.py
+    # Not the folder without __init__.py.
+    assert use_cases.load() == use_cases.load() == ["use_cases.greeting", "use_cases.morning_report"]
     assert workflows._registered == before  # the server had it already: a second start registers nothing twice
     assert sys.path.count(str(USE_CASES.parent)) == 1
 

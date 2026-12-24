@@ -1,5 +1,6 @@
 """SQLite under DATA_DIR (/data in the vibe app environment, the only persistent path): conversations, turns, spans,
-prompt versions, and the runs of chat turns and workflows with their steps, the steps' items and the steps' spans.
+prompt versions, the runs of chat turns and workflows with their steps, the steps' items and the steps' spans, and of
+the schedules how far the scheduler has looked, what became of each slot, and who switched one off or on.
 
 Called from the event loop only, so one connection is enough. Rows come back as the pages read them (camelCase).
 """
@@ -71,6 +72,11 @@ CREATE INDEX IF NOT EXISTS prompt_versions_key ON prompt_versions(key, id);
 # In SQL that Postgres takes as well, for a later move: BIGINT for times (its INTEGER is too small), no rowid.
 # Who started a run (started_by*) is apart from what it runs as (runs_as*). The three columns can be empty in the
 # table, as they were added to tables that had rows (_add_started_by); every row has them once the database is open.
+# scheduled_for and late are only those of a run that a schedule started: the slot it is for, and whether it was
+# started late (1) or not (0).
+# schedule_slots has a row for each slot. Only the older slots of a gap, missed or skipped while the schedule was off,
+# share a row: it is under the last of them, with the first in first_slot, and count is empty when they were too many
+# to be counted.
 RUNS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
@@ -87,6 +93,8 @@ CREATE TABLE IF NOT EXISTS runs (
   parameters TEXT NOT NULL DEFAULT '{}',
   context TEXT NOT NULL DEFAULT '[]',
   idempotency_key TEXT,
+  scheduled_for BIGINT,
+  late INTEGER,
   turn_id TEXT UNIQUE REFERENCES turns(id) ON DELETE CASCADE,
   status TEXT NOT NULL,
   error TEXT,
@@ -135,6 +143,28 @@ CREATE TABLE IF NOT EXISTS step_spans (
   ended_at BIGINT
 );
 CREATE INDEX IF NOT EXISTS step_spans_step ON step_spans(step_id, position);
+CREATE TABLE IF NOT EXISTS schedules (
+  workflow TEXT PRIMARY KEY,
+  checked_until BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS schedule_slots (
+  workflow TEXT NOT NULL,
+  slot BIGINT NOT NULL,
+  first_slot BIGINT NOT NULL,
+  count BIGINT,
+  outcome TEXT NOT NULL,
+  run_id TEXT,
+  recorded_at BIGINT NOT NULL,
+  PRIMARY KEY (workflow, slot)
+);
+CREATE TABLE IF NOT EXISTS schedule_switches (
+  workflow TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  is_on INTEGER NOT NULL,
+  changed_by TEXT NOT NULL,
+  changed_at BIGINT NOT NULL,
+  PRIMARY KEY (workflow, position)
+);
 """
 
 RESTARTED = "the server restarted during this turn"
@@ -152,8 +182,11 @@ def _open(data_dir: str) -> sqlite3.Connection:
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA + RUNS_SCHEMA)
     # Columns added since a table was first made, which CREATE TABLE IF NOT EXISTS leaves out.
-    if "context" not in {column["name"] for column in db.execute("PRAGMA table_info(runs)")}:
-        db.execute("ALTER TABLE runs ADD COLUMN context TEXT NOT NULL DEFAULT '[]'")
+    there = {column["name"] for column in db.execute("PRAGMA table_info(runs)")}
+    added = {"context": "TEXT NOT NULL DEFAULT '[]'", "scheduled_for": "BIGINT", "late": "INTEGER"}
+    for column, type in added.items():
+        if column not in there:
+            db.execute(f"ALTER TABLE runs ADD COLUMN {column} {type}")
     _add_started_by(db)
     # Turns run in memory (runs.py): any still "running" now died with the last process.
     for table in ("turns", "spans"):
@@ -196,15 +229,15 @@ def _run(sql: str, *values: Any) -> list[dict[str, Any]]:
 
 
 @contextmanager
-def _together() -> Generator[None]:
+def together() -> Generator[None]:
     """What is written inside is stored as a whole or not at all. Nothing may be awaited inside."""
     _run("BEGIN")
     try:
         yield
+        _run("COMMIT")
     except BaseException:
         _run("ROLLBACK")
         raise
-    _run("COMMIT")
 
 
 def _json(value: Any) -> str | None:
@@ -259,7 +292,7 @@ def insert_turn(
     at = now()
     program = source == "api"
     who = ("api_key" if program else "person", owner.removeprefix("api:") if program else owner, subject)
-    with _together():
+    with together():
         _run(
             """INSERT INTO turns (id, conversation_id, owner, source, question, status, started_at)
                VALUES (?, ?, ?, ?, ?, 'running', ?)""",
@@ -275,7 +308,7 @@ def insert_turn(
 
 def finish_turn(id: str, answer: str | None, error: str | None, stopped: bool = False) -> None:
     """Stopped: by the user, which is no failure of its run."""
-    with _together():
+    with together():
         _run(
             "UPDATE turns SET answer = ?, error = ?, status = ?, ended_at = ? WHERE id = ?",
             *(answer, error, "error" if error else "ok", now(), id),
@@ -359,8 +392,14 @@ _RUN = """runs.id, runs.kind, runs.name, runs.version, runs.trigger, runs.runs_a
   runs.started_by AS "startedBy", runs.started_by_subject AS "startedBySubject", runs.status, runs.error,
   runs.input_tokens AS "inputTokens", runs.output_tokens AS "outputTokens",
   runs.created_at AS "createdAt", runs.started_at AS "startedAt", runs.ended_at AS "endedAt",
-  turns.conversation_id AS "conversationId", runs.turn_id AS "turnId"
+  turns.conversation_id AS "conversationId", runs.turn_id AS "turnId",
+  runs.scheduled_for AS "scheduledFor", runs.late
 """
+
+
+def _runs(sql: str, *values: Any) -> list[dict[str, Any]]:
+    """Rows of runs. `late` is whether the schedule started the run late: false for a run that no schedule started."""
+    return [row | {"late": bool(row["late"])} for row in _run(sql, *values)]
 
 
 def create_workflow_run(
@@ -372,10 +411,13 @@ def create_workflow_run(
     idempotency_key: str | None,
     runs_as: tuple[str, str, str | None] | None = None,
     context: str = "[]",
+    scheduled_for: int | None = None,
+    late: bool | None = None,
 ) -> tuple[str, bool]:
     """The run's id, and whether it is new: the same starter's idempotency key gives the run it was first used for.
     Each of the two is a kind, a name and a person's id at the provider. Without `runs_as`, the run runs as its
-    starter. `context` is the settings the run is given, as JSON: `[{name, version, values}]`."""
+    starter. `context` is the settings the run is given, as JSON: `[{name, version, values}]`. `scheduled_for` and
+    `late` are those of a run that a schedule starts."""
     runs_as = runs_as or started_by
     starter = started_by[:2]
     key = idempotency_key
@@ -395,9 +437,10 @@ def create_workflow_run(
     id = str(uuid4())
     _run(
         """INSERT INTO runs (id, kind, name, version, trigger, runs_as_kind, runs_as, runs_as_subject, started_by_kind,
-             started_by, started_by_subject, parameters, context, idempotency_key, status, created_at)
-           VALUES (?, 'workflow', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)""",
-        *(id, name, version, trigger, *runs_as, *started_by, parameters, context, key, now()),
+             started_by, started_by_subject, parameters, context, idempotency_key, scheduled_for, late, status,
+             created_at)
+           VALUES (?, 'workflow', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)""",
+        *(id, name, version, trigger, *runs_as, *started_by, parameters, context, key, scheduled_for, late, now()),
     )
     return id, True
 
@@ -418,14 +461,16 @@ def add_usage(run_id: str, input_tokens: int, output_tokens: int) -> None:
     )
 
 
-def list_runs(kind: str | None = None, status: str | None = None, person: str | None = None) -> list[dict[str, Any]]:
+def list_runs(
+    kind: str | None = None, status: str | None = None, person: str | None = None, trigger: str | None = None
+) -> list[dict[str, Any]]:
     """The newest first, without their parameters; with a person's email, only those that they started."""
-    wanted = {"runs.kind": kind, "runs.status": status, "runs.started_by": person}
+    wanted = {"runs.kind": kind, "runs.status": status, "runs.started_by": person, "runs.trigger": trigger}
     if person is not None:
         wanted["runs.started_by_kind"] = "person"
     given = {column: value for column, value in wanted.items() if value is not None}
     where = " AND ".join(f"{column} = ?" for column in given) or "1 = 1"
-    return _run(
+    return _runs(
         f"""SELECT {_RUN} FROM runs LEFT JOIN turns ON turns.id = runs.turn_id
             WHERE {where} ORDER BY runs.created_at DESC, runs.id LIMIT 200""",
         *given.values(),
@@ -435,7 +480,7 @@ def list_runs(kind: str | None = None, status: str | None = None, person: str | 
 def get_run(id: str, spans: bool = False) -> dict[str, Any] | None:
     """With its parameters, the settings it was given (`context`), and its steps in order. With `spans`, every attempt
     at a step also has the model and tool calls it made, in the order they began."""
-    found = _run(
+    found = _runs(
         f"""SELECT {_RUN}, runs.parameters, runs.context FROM runs LEFT JOIN turns ON turns.id = runs.turn_id
             WHERE runs.id = ?""",
         id,
@@ -465,7 +510,7 @@ def delete_run(id: str) -> None:
 
 def unfinished_workflow_runs() -> list[dict[str, Any]]:
     """The oldest first."""
-    return _run(
+    return _runs(
         f"""SELECT {_RUN} FROM runs LEFT JOIN turns ON turns.id = runs.turn_id
             WHERE runs.kind = 'workflow' AND runs.status IN ('queued', 'running') ORDER BY runs.created_at, runs.id"""
     )
@@ -535,3 +580,76 @@ def keep_step_item(idempotency_key: str, run_id: str, output: str) -> str:
         *(idempotency_key, run_id, output, now()),
     )
     return _run("SELECT output FROM step_items WHERE idempotency_key = ?", idempotency_key)[0]["output"]
+
+
+# Schedules: how far the scheduler has looked, one row per workflow that has one; their slots; and their switches.
+
+
+def schedule_checked_until(workflow: str) -> int | None:
+    """Up to when the scheduler has looked for this workflow's due slots; None before it first looked."""
+    found = _run("SELECT checked_until FROM schedules WHERE workflow = ?", workflow)
+    return found[0]["checked_until"] if found else None
+
+
+def keep_schedule_checked_until(workflow: str, moment: int) -> None:
+    _run(
+        """INSERT INTO schedules (workflow, checked_until) VALUES (?, ?)
+           ON CONFLICT (workflow) DO UPDATE SET checked_until = excluded.checked_until""",
+        *(workflow, moment),
+    )
+
+
+def forget_schedules_except(workflows: list[str]) -> None:
+    """Of the workflows that have no schedule any more: one that gets a schedule again starts anew."""
+    kept = f" WHERE workflow NOT IN ({', '.join('?' * len(workflows))})" if workflows else ""
+    _run(f"DELETE FROM schedules{kept}", *workflows)
+
+
+def keep_schedule_slot(
+    workflow: str, slot: int, outcome: str, run_id: str | None = None, first: int | None = None, count: int | None = 1
+) -> None:
+    """What became of a slot, or of the `count` slots from `first` to this one. It replaces what was kept of the slot."""
+    _run(
+        """INSERT INTO schedule_slots (workflow, slot, first_slot, count, outcome, run_id, recorded_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (workflow, slot) DO UPDATE SET first_slot = excluded.first_slot, count = excluded.count,
+             outcome = excluded.outcome, run_id = excluded.run_id, recorded_at = excluded.recorded_at""",
+        *(workflow, slot, slot if first is None else first, count, outcome, run_id, now()),
+    )
+
+
+def list_schedule_slots(workflow: str, until: int | None = None, limit: int = 200) -> list[dict[str, Any]]:
+    """The newest first; with `until`, only what had begun by then."""
+    return _run(
+        """SELECT slot, first_slot AS "firstSlot", count, outcome, run_id AS "runId", recorded_at AS "recordedAt"
+           FROM schedule_slots WHERE workflow = ? AND (? IS NULL OR first_slot <= ?) ORDER BY slot DESC LIMIT ?""",
+        *(workflow, until, until, limit),
+    )
+
+
+def scheduled_run_under_way(workflow: str) -> bool:
+    return bool(
+        _run(
+            """SELECT id FROM runs WHERE kind = 'workflow' AND name = ? AND trigger = 'schedule'
+                 AND status IN ('queued', 'running') LIMIT 1""",
+            workflow,
+        )
+    )
+
+
+def insert_schedule_switch(workflow: str, on: bool, by: str) -> None:
+    _run(
+        """INSERT INTO schedule_switches (workflow, position, is_on, changed_by, changed_at)
+           SELECT ?, COUNT(*) + 1, ?, ?, ? FROM schedule_switches WHERE workflow = ?""",
+        *(workflow, int(on), by, now(), workflow),
+    )
+
+
+def list_schedule_switches(workflow: str, limit: int = 200) -> list[dict[str, Any]]:
+    """Every time that someone switched the workflow's schedule off or on, the newest first."""
+    rows = _run(
+        """SELECT is_on AS "on", changed_by AS "changedBy", changed_at AS "changedAt"
+           FROM schedule_switches WHERE workflow = ? ORDER BY position DESC LIMIT ?""",
+        *(workflow, limit),
+    )
+    return [row | {"on": bool(row["on"])} for row in rows]

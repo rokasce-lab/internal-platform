@@ -26,12 +26,13 @@ runs, copy [`.env.example`](../apps/agent-chat/.env.example) to `.env.local`.
 | `DATA_DIR` | the folder of the SQLite file | `./data`; `/data` in the image and `.env.example` | no | `/data` |
 | `AGENTS_DIR` | the folder with the [agents' files](agents.md), read at startup | `../../agents`, from where the server is started; `/app/agents` in the image | no | `/app/agents` |
 | `USE_CASES_DIR` | the folder with the [use cases](../use_cases/README.md), loaded at startup. A folder that isn't there means no use cases | `../../use_cases`, from where the server is started; `/app/use_cases` in the image | no | `/app/use_cases` |
+| `SCHEDULER` | whether this server starts the runs of the workflows that have a [schedule](architecture.md#schedules): `on` or `off`. Anything else stops the server. With it on, the server must be the only instance: set `off` on any other one, and for a local run that should start nothing by itself | `on` | no | `off` |
 | `HOST` | the address to listen on | `0.0.0.0` | no | `127.0.0.1` |
 | `PORT` | the port to listen on | `3000` | no | `3000` |
 | `UI_DIR` | the folder of the built pages, read at startup | `/app/ui` | no | `../agent-chat-ui/dist` |
 
-`HOST`, `PORT` and `UI_DIR` aren't in `.env.example`, and `AGENTS_DIR` and `USE_CASES_DIR` are only in comments there;
-you rarely need them.
+`HOST`, `PORT` and `UI_DIR` aren't in `.env.example`, and `AGENTS_DIR`, `USE_CASES_DIR` and `SCHEDULER` are only in
+comments there; you rarely need them.
 
 ## Use cases
 
@@ -49,6 +50,10 @@ admin starts fails in its first step, because no search model is chosen.
 A workflow that declares a [service identity](identity.md#runs) names one more variable of its use case's: the one with
 that identity's gateway key. It is a **secret**, it is the workflow's alone, and the server doesn't start while it is
 empty. No use case in the repo declares one yet. `GET /api/workflows` lists the variable of each that does.
+
+When a workflow runs by itself is not configuration: its [schedule](architecture.md#schedules) is written in the use
+case's code, and changes with a pull request and a deploy. Only `SCHEDULER`, above, is a setting.
+An admin can switch one workflow's schedule off and on while the server runs.
 
 ## Sign-in
 

@@ -19,6 +19,7 @@ flowchart LR
     tool["Tool API"]
     orch["Orchestrator"]
     wf["Workflow runner"]
+    sched["Scheduler"]
     fin["Finance agent"]
     base["Nordsec base data agent"]
     pass["Business context pass-through"]
@@ -44,6 +45,7 @@ flowchart LR
   pass --> bcs
   orch -->|traces and answers| db
   program -->|starts a workflow, reads its run| wf
+  sched -->|"starts the runs that are due"| wf
   wf -->|runs and steps| db
   wf -->|"a step's model calls"| nexos
   wf -->|"a step's tool calls"| gw
@@ -98,7 +100,7 @@ every layer below it, and `main.py` may import them all. Nothing imports upwards
 | Layer | What it owns | May import |
 |---|---|---|
 | `entrypoints` | where requests come in: the web chat and the tool API, the run and workflow endpoints, sign-in, conversations and traces, the admin endpoints, the pages' files | every other layer |
-| `run` | doing the work: the agent loop, the orchestrator and its turns, chat turns that outlive their requests, the workflow runner and its records, loading the use cases, and what the agents are (files, prompts, inventory) | `core`, `identity`, `context`, `gateways` |
+| `run` | doing the work: the agent loop, the orchestrator and its turns, chat turns that outlive their requests, the workflow runner and its records, the scheduler that starts the workflows that have a schedule, loading the use cases, and what the agents are (files, prompts, inventory) | `core`, `identity`, `context`, `gateways` |
 | `context` | the business context: the pass-through to business-context-service, route included, and the reader of a workflow's settings, which checks them and gives them a version | `core`, `identity` |
 | `gateways` | every connection that a run's work makes out of the platform: the clients of the MCP gateway and of the model gateway (nexos.ai: models and the agents hosted there), the one plain model call that a workflow's step makes (`complete`), and the call of a gateway tool behind a step's `context.call_tool` | `core`, `identity` |
 | `identity` | who is asking and as whom the platform acts: sign-in, sessions, the allowlists, API keys, the token naming a person, who started a run and what it runs as, a workflow's service identity, the gateway key for whoever asks or whatever a run runs as | `core` |
@@ -188,6 +190,8 @@ The layers came from one flat package. Functions kept their names; the modules t
 | `messages.py` | `core/messages.py` | the format of stored and streamed messages |
 | new | `run/use_cases.py` | imports the use cases at startup (`USE_CASES_DIR`) |
 | new | `context/workflow_settings.py` | reading and checking a workflow's settings |
+| new | `run/schedule.py` | what a workflow's schedule is, and when it is due |
+| new | `run/scheduler.py` | starts the runs that are due |
 
 ## Entry points
 
@@ -222,6 +226,9 @@ and every loaded agent, as JSON, and `GET /api/workflows` with every registered 
 **Workflows.** `POST /api/workflows/<name>/runs` starts a fixed job of several steps, for an admin, or a person or
 program that the workflow names, and `GET /api/runs/<id>` gives whoever started the run its record back with every
 step's result: see [Runs and workflows](#runs-and-workflows). No page uses it yet.
+
+**Schedules.** A workflow that declares a schedule is also started by the server's own clock, with nobody asking: see
+[Schedules](#schedules). This entry point has no route, so its code is in `run`, next to the runner that it starts.
 
 ## One chat turn
 
@@ -324,16 +331,18 @@ table, `runs`, which says who started it, what it ran as, how it was started, ho
 |---|---|---|
 | `kind`, `name` | `chat`, `orchestrator` | `workflow`, the workflow's name |
 | `version` | empty: the trace has the version of each prompt | the workflow's |
-| `trigger` | `chat` for the page, `api` for the tool API | `manual` for a person, `api` for a program |
-| `started_by` | whoever asked | the person or program that started it |
+| `trigger` | `chat` for the page, `api` for the tool API | `manual` for a person, `api` for a program, `schedule` for the workflow's schedule |
+| `started_by` | whoever asked | the person or program that started it, or the workflow's schedule |
 | `runs_as` | the same | the same, or the workflow's service identity if it declares one |
+| `scheduled_for`, `late` | empty | for a run that the schedule started: the slot it is for, and whether it started late |
 | Details | its trace, by `turn_id`. The run has the same id as the turn | its rows in `steps` |
 | `context` | empty | the settings it was given: name, version and values of each source |
 | After a restart | failed | resumed |
 
-`started_by_kind` is `person` or `api_key`, and `started_by` the email or the key's name. `runs_as_kind` and `runs_as`
-say the same, except for a workflow with a service identity: then they are `service` and its name. Who may read a run
-goes by who started it. See [identity](identity.md#runs).
+`started_by_kind` is `person`, `api_key` or `schedule`, and `started_by` the email, the key's name or the name of the
+workflow whose schedule it is. `runs_as_kind` and `runs_as` say the same, except for a workflow with a service
+identity: then they are `service` and its name. Who may read a run goes by who started it. See
+[identity](identity.md#runs).
 
 A chat turn is recorded as a run, but not run by the workflow runner. Its tokens are the sum of its model calls
 and its calls to the apps data agent.
@@ -459,6 +468,130 @@ use case.
 
 Agents don't use this: they read their notes through a gateway tool, and a turn's trace records its prompt versions.
 
+### Schedules
+
+A workflow can run by itself. It declares a `schedule`: a cron expression, a timezone, and the parameters of the runs
+that the schedule starts ([`schedule.py`](../apps/agent-chat/src/agent_chat/run/schedule.py)).
+
+```python
+Workflow(
+    "lead-generation", "1", steps,
+    service_identity=ServiceIdentity("lead-generation", "LEAD_GENERATION_GATEWAY_KEY"),
+    schedule=Schedule("0 6 * * 1", "Europe/Vilnius", {"market": "LT"}),  # Mondays at 06:00 in Vilnius
+)
+```
+
+The scheduler ([`scheduler.py`](../apps/agent-chat/src/agent_chat/run/scheduler.py)) starts and stops with the server.
+Every 30 seconds it looks, for each workflow with a schedule, at the **slots** that have come due since it last looked:
+the moments at which the expression is due. It starts a run for the newest one.
+
+- **A scheduled run is started by the schedule and runs as the workflow's service identity.** Its record has `trigger`
+  `schedule`, `started_by_kind` `schedule` with the workflow's name as `started_by`, `runs_as_kind` `service`, the
+  schedule's parameters, and the slot it is for in `scheduled_for`.
+- **A schedule needs a service identity.** Nobody starts a scheduled run, so it can't run as its starter. A workflow
+  with a schedule and none stops the server when it starts: `Workflow lead-generation has a schedule and no service
+  identity`. So does an expression that isn't cron's, a timezone that the server doesn't know, and parameters that a
+  run can't store.
+- **The expression has cron's five fields**: minute, hour, day of the month, month, day of the week. It is read in the
+  schedule's timezone, which is UTC unless the schedule names another, such as `Europe/Vilnius`. So `0 6 * * *` there
+  is 06:00 local time in winter and in summer. [Below](#when-the-clocks-change) is what happens on the two nights when
+  the clocks change.
+- **One run per slot.** The run's idempotency key is the workflow's name and the slot's time in UTC, such as
+  `lead-generation@2027-03-01T04:00:00Z`. Starting a run for the same slot again gives the run that is there.
+- **What became of every slot is recorded**, in the table `schedule_slots`, and stored together with the slot's run
+  before its first step begins.
+  [Below](#what-became-of-each-slot) are the outcomes and who can read them.
+- **After downtime, only the newest missed slot runs, and it is marked late,** however old it is. How far the scheduler
+  has looked is stored for each workflow (the table `schedules`), so a starting server knows which slots the last one
+  never saw. It starts one run, for the newest of them, and records the ones before it as missed. A run is `late` when
+  it starts more than a minute after its slot, for whatever reason, or when its slot was first skipped by a schedule
+  that was off.
+- **A schedule that is new starts with its next slot.** Nothing is made up for from before the server first saw it.
+  The same goes for a workflow that lost its schedule and got one again.
+- **A slot is skipped while the workflow's last scheduled run is still going.** So a schedule never overlaps itself.
+  The slot is recorded as skipped, and is not made up for when that run ends: the next slot is the next chance. Only
+  scheduled runs count. One that a person or a program started doesn't hold up the schedule, nor the other way round.
+- **An admin can switch one workflow's schedule off, and on again, without a deploy**:
+  `POST /api/workflows/<name>/schedule` with `{"on": false}`. Who did it and when is stored, every time (the table
+  `schedule_switches`), and it stays off after a restart or a deploy. A run that is under way goes on. The slots that
+  pass are recorded as skipped. Once it is switched on, the newest of them gets its run, marked late, unless a newer
+  slot has come due by then; the ones before it get none.
+- **The parameters are fixed**, written in the schedule. A workflow whose input changes from run to run loads it in its
+  first step. One that gets its input from its caller, like `partnerships-news` with its list of companies, has no
+  schedule: the caller starts it.
+- **An admin can still start it by hand**, like any workflow. That run has `trigger` `manual`, and runs as the service
+  identity too.
+- **Admins see the scheduled runs**: `GET /api/runs?trigger=schedule`, and with `&status=failed` the ones that need
+  someone. Nobody else can read them, as nobody started them. The [inventory](agents.md#workflows) shows every
+  schedule and when it is next due.
+- **`SCHEDULER=off` switches the scheduler off** for the whole server, for local runs and second instances: no run is
+  started by a schedule. Everything else goes on, including starting the workflow by hand and resuming a scheduled run
+  that a restart cut short. Nothing is recorded in the meantime: the slots that pass count as missed once it is on
+  again.
+
+**The server must run as a single instance while the scheduler is on.** What keeps a slot to one run is the run's
+record, and each instance has its own database, a local file. A second instance would not see the first one's runs: it
+would start its own run for every slot, and whatever the workflow sends would be sent twice. If a second instance is
+ever started, for a test or by mistake in a deployment's settings, set `SCHEDULER=off` on it. There is no lock between
+instances.
+
+#### What became of each slot
+
+`GET /api/workflows/<name>/schedule`, for admins, has the newest 200 records, with the switch and who changed it:
+
+```
+{
+  "on": true,
+  "switches": [{ "on": true, "changedBy": "root@example.com", "changedAt": 1803877200000 }, ...],
+  "slots": [{ "slot": 1803880800000, "firstSlot": 1803880800000, "count": 1, "outcome": "started",
+              "runId": "...", "recordedAt": 1803880812000 }, ...]
+}
+```
+
+| `outcome` | The slot |
+|---|---|
+| `started` | got the run `runId` |
+| `started_late` | got the run `runId`, more than a minute after the slot or after it had been skipped by a schedule that was off |
+| `skipped_overlap` | got no run: the workflow's last scheduled run was still going |
+| `skipped_off` | got no run: the workflow's schedule was switched off |
+| `missed` | got no run: the scheduler didn't look in time, and a newer slot had come due since |
+
+A slot has a row of its own, except in a gap. When the scheduler finds several slots at once, the newest has its own row,
+and all of the ones before it share one, from `firstSlot` to `slot`, with their number in `count`. That is on purpose: a
+schedule that is due every minute misses 10,000 slots in a week, which would make one look slow and fill the table. They
+are counted up to 1,000 (`COUNT_UP_TO` in `scheduler.py`); beyond that `count` is `null`. So a look writes at most two
+rows for each workflow, and the table grows by at most one for each slot. Like the runs, the rows are never cleaned up. A
+row stays when its run is deleted.
+
+The log has a warning for a run that starts late, for a slot that is skipped because of an overlap, and for the slots of
+a gap.
+
+#### When the clocks change
+
+The slots are those of Debian's cron, as the `cronsim` library works them out:
+
+| The night | A fixed time in the hour, such as `30 3 * * *` | A repeating time, such as `*/15 * * * *` |
+|---|---|---|
+| Forward: an hour doesn't exist | due once, at the first minute after the gap | no slots in the missing hour |
+| Back: an hour comes twice | due once, the first time | due in both hours |
+
+A time outside that hour is not affected, apart from being an hour earlier or later in UTC from then on.
+
+**Why it is built this way.** These were the choices, and why each was taken:
+
+| Question | Chosen | Instead of | Why |
+|---|---|---|---|
+| Where is the clock? | in this server: a small loop in `run` | the calling app or a CI schedule that calls the API; the scheduler of a durable-execution engine | The schedule is reviewed with the workflow's code, is on the run's record and in the inventory, and runs under the one identity model. A clock outside leaves a long-lived API key in another system, and a tick missed while the server is down is the caller's problem. It stays right where the caller owns the input, as for `partnerships-news`. An engine brings a database or a server of its own to run: that is the answer once runs must wait days for an approval, not before |
+| What does a scheduled run run as? | the workflow's own service identity, and a schedule can't be declared without one | the admin who set it up; one account for the whole platform | A job that nobody starts must not have one person's rights, nor stop when they leave. One account for everything would need every workflow's rights, and the gateway's log couldn't tell the workflows apart |
+| What keeps a slot to one run? | the run's idempotency key, made of the workflow's name and the slot's time | remembering it in memory; a lock | The table of runs already answers a repeated key with the first run, and it outlives a restart. Nothing new had to be built or trusted |
+| How does it know what it missed? | a stored time for each workflow: how far it has looked | working it out from the newest run; nothing stored | Without it a new schedule would at once run for a slot from before it existed, and a run that an admin deleted would be started again |
+| What about slots missed while the server was down? | the newest one only, however old it is, marked late; the others are recorded as missed | every missed slot; none | Making up for all of them sends the same report several times at once, and loads the gateway with work nobody waits for. Making up for none loses Monday's job to a ten-minute deploy at the wrong moment, and an age limit would lose a weekly job to an outage of a day |
+| The last run is still going at the next slot? | skip the slot, and record that | a second run beside it; wait for the last run | Two runs of one workflow would write to the same places as the same identity, and a step can't see that another run is going. Waiting would pile up slots behind a slow run. A skipped slot is on record, so a schedule that is too tight for its workflow shows |
+| How is one schedule stopped? | a switch that an admin sets, stored with who and when | taking it out of the code; only the setting for the whole server | A job that misbehaves must be stopped at once, without a deploy, without failing its run that is under way, and without stopping the other workflows |
+| Where are the slots that got no run? | in a table, in one row for a gap | the log; a row for each missed slot | A log line is gone when someone asks. A row for each could be tens of thousands after a long outage, written while everyone else waits |
+| What reads the expression? | `cronsim`, a small library with no dependencies of its own | writing a parser; `croniter` | The hard part is the two nights a year when the clocks change, and `cronsim` follows a rule that is written down: Debian cron's. `croniter` brings another package with it. A parser of our own would have to get the same nights right |
+| Several instances? | not supported: one instance, and a setting that switches the scheduler off | a lock in a shared database | The server is one instance anyway: turns are in memory and SQLite is a local file. A lock would guard something that can't happen yet. It belongs with the move to a shared database |
+
 ### After a restart
 
 When the server starts, it goes on with every workflow run that is still `queued` or `running`. Steps that succeeded are
@@ -473,6 +606,8 @@ A run fails instead of going on when:
 - its workflow is gone, or has another version than the one that started the run
 - whoever started it could no longer start it: a person who is no longer allowed to sign in, or who is no longer an
   admin or named by the workflow; a removed API key, or one that the workflow no longer names
+- its schedule started it, and its workflow has no schedule any more. `SCHEDULER=off` is not a reason: a scheduled run
+  that is under way goes on
 - it runs as a service identity that its workflow no longer declares, or whose key is no longer set. A run goes on as
   what its record says it runs as, or not at all
 - the same step was cut short 3 times, as it may be what brings the server down
@@ -482,10 +617,12 @@ A run fails instead of going on when:
 
 | Request | For | Answer |
 |---|---|---|
-| `GET /api/runs?kind=&status=` | signed-in people: the runs they started; admins: everyone's | the newest 200, without parameters, context and steps |
+| `GET /api/runs?kind=&status=&trigger=` | signed-in people: the runs they started; admins: everyone's, which includes the runs that a schedule started | the newest 200, without parameters, context and steps. `trigger` is `chat`, `api`, `manual` or `schedule`; anything else gets `422` |
 | `GET /api/runs/<id>` | the same, and programs: the runs that their API key started | the run with its parameters, the settings it was given (`context`), and every attempt at its steps, with each step's result; else `404`. With `?trace=true`, each attempt also has `spans`: the model and gateway tool calls it made; a program gets `403` for that |
 | `POST /api/workflows/<name>/runs` | admins and the people the workflow names, from the platform's own pages; programs whose API key the workflow names | `202` with `runId` and `status`; `200` for a run that exists already; `400` for parameters that are too large; `404` for a workflow that doesn't exist or that the caller may not start |
-| `GET /api/workflows` | admins and `INVENTORY_READERS` | every registered workflow: its version and steps, what it runs as, and who may start it. See [the inventory](agents.md#the-inventory) |
+| `GET /api/workflows` | admins and `INVENTORY_READERS` | every registered workflow: its version and steps, what it runs as, who may start it, and its schedule with the time it is next due and whether it is switched on. See [the inventory](agents.md#the-inventory) |
+| `GET /api/workflows/<name>/schedule` | admins | whether the workflow's schedule is on, who switched it and when, and [what became of its slots](#what-became-of-each-slot); `404` for a workflow without a schedule |
+| `POST /api/workflows/<name>/schedule` | admins, from the platform's own pages | `{"on": false}` switches the workflow's schedule off, `{"on": true}` on; answers like the `GET`. Asking for what it is already changes nothing |
 | `DELETE /api/runs/<id>` | admins, from the platform's own pages | `200` once the workflow run and its steps are deleted; `409` while it is queued or running; `404` for a chat turn's run, which is deleted with its conversation |
 
 ```
@@ -518,11 +655,13 @@ startup. So far these are columns of `runs`: `context`, which is `[]` for the ro
 ([`db.py`](../apps/agent-chat/src/agent_chat/core/db.py), `_add_started_by`). Each of those three is added with
 `ALTER TABLE runs ADD COLUMN` if it is missing, and then filled from `runs_as*` for the rows that have none: until
 then a run ran as whoever started it. No other column of a row changes, and no row is lost. Every statement can be
-repeated, so a start that was cut short is finished by the next one.
+repeated, so a start that was cut short is finished by the next one. `scheduled_for` and `late` are added the same
+way, and stay empty in the rows from before them: no schedule started those runs.
 
 The three columns may be empty in the schema, though every row has them once the server has started. So the version
 before can still write to the table after a rollback, and its rows are filled in at the next start. That version
-doesn't know runs that run as a service identity: it fails an unfinished one instead of resuming it.
+doesn't know runs that run as a service identity: it fails an unfinished one instead of resuming it. A version from
+before schedules does the same with an unfinished run that a schedule started, and starts no scheduled runs.
 
 The table still keeps idempotency keys apart by `runs_as*`, from when that was the starter, as SQLite can't change a
 table's constraint without the table being rebuilt. Every starter of a workflow with a service identity has the same
@@ -578,16 +717,18 @@ erDiagram
     text kind "chat, workflow"
     text name
     text version
-    text trigger "chat, api, manual"
+    text trigger "chat, api, manual, schedule"
     text runs_as_kind "person, api_key, service"
     text runs_as "email or name"
     text runs_as_subject "a person's id at the provider"
-    text started_by_kind "person, api_key"
+    text started_by_kind "person, api_key, schedule"
     text started_by "email or name"
     text started_by_subject "a person's id at the provider"
     text parameters "JSON"
     text context "JSON: the settings it was given"
     text idempotency_key "the starter's"
+    bigint scheduled_for "the slot of a scheduled run"
+    integer late "1: a scheduled run that started late"
     text turn_id FK
     text status "queued, running, succeeded, failed, cancelled"
     text error
@@ -631,6 +772,26 @@ erDiagram
     bigint started_at
     bigint ended_at
   }
+  schedules {
+    text workflow PK "its name"
+    bigint checked_until "how far the scheduler has looked"
+  }
+  schedule_slots {
+    text workflow PK "its name"
+    bigint slot PK "the last one of the row"
+    bigint first_slot "the same, unless a gap's slots share the row"
+    bigint count "empty: too many to be counted"
+    text outcome "started, started_late, skipped_overlap, skipped_off, missed"
+    text run_id "of the run that the slot got"
+    bigint recorded_at
+  }
+  schedule_switches {
+    text workflow PK "its name"
+    integer position PK "1 for the first change"
+    integer is_on "1: switched on, 0: switched off"
+    text changed_by "the admin's email"
+    bigint changed_at
+  }
   prompt_versions {
     integer id PK
     text key "agent and field"
@@ -643,7 +804,9 @@ erDiagram
 
 Times are milliseconds since 1970 (UTC). Deleting a conversation deletes its turns, their spans and their runs. Deleting
 a workflow run deletes its steps, their items and their spans. `parent_id` is not a declared foreign key.
-`prompt_versions` has no link in the schema either: a trace names the versions in its attributes.
+`prompt_versions` has no link in the schema either: a trace names the versions in its attributes. Nor has
+`schedules`, which has one row for each workflow that has a schedule, and `schedule_slots` and `schedule_switches`, whose
+rows stay when a run is deleted or a workflow loses its schedule.
 
 ## Limits of the current deployment
 
@@ -651,9 +814,11 @@ a workflow run deletes its steps, their items and their spans. `parent_id` is no
   one's turns or conversations. Scaling out needs a shared store for both.
   The old process must also stop before a new one starts: a starting server resumes every unfinished workflow run, even
   one that another process is still working on.
+  The scheduler adds a reason: two instances would each start a run for every slot of a
+  [schedule](#schedules). Any instance beyond the first needs `SCHEDULER=off`.
 - **A restart ends running turns.** They are marked as failed, with "the server restarted during this turn". Workflow
   runs [go on](#after-a-restart).
 - **`DATA_DIR` must be persistent.** In the vibe environment only `/data` is.
 - **Nothing is cleaned up.** Conversations and traces stay until someone deletes the conversation, and workflow runs,
-  with the spans of their steps, until an admin deletes them.
+  with the spans of their steps, until an admin deletes them. The records of schedules' slots and switches always stay.
 - **One image per repo.** The vibe environment deploys one, so the server's image also holds the pages.
