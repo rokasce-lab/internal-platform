@@ -47,6 +47,8 @@ async def chat(body: Question, user: auth.SignedIn) -> StreamingResponse:
     conversation = db.get_conversation(body.id)
     if conversation and not user.can_see(conversation["owner"]):
         raise HTTPException(404, "Not found.")
+    if conversation and conversation["owner"] != user.email:
+        raise HTTPException(403, "Only the owner of a conversation can ask in it.")
     if (last := runs.get(body.id)) and not last.over:
         raise HTTPException(409, "A turn is already running in this conversation.")
     if not conversation:

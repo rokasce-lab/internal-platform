@@ -348,7 +348,7 @@ def test_a_refusal_of_a_request_without_a_credential_says_its_status() -> None:
         async with httpx2.AsyncClient(transport=refusal, event_hooks={"response": [check]}) as client:
             await client.get("http://gateway.test/mcp")
 
-    with pytest.raises(RuntimeError, match="^MCP gateway: HTTP 401: sign in first$"):
+    with pytest.raises(RuntimeError, match="MCP gateway: HTTP 401: sign in first$"):
         asyncio.run(scenario())
 
 

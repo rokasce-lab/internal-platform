@@ -129,7 +129,7 @@ def checked_assertion(token: str) -> dict[str, Any]:
         raise jwt.InvalidKeyError("unknown kid")
     required = ["iss", "sub", "email", "aud", "iat", "exp", "jti", "act", "run_id"]
     options = {"require": required, "verify_exp": False, "verify_iat": False}  # by world.clock instead
-    claims = jwt.decode(token, world.gateway_trusts, algorithms=["ES256", "RS256"], issuer="ai-platform",
+    claims = jwt.decode(token, world.gateway_trusts, algorithms=["ES256"], issuer="ai-platform",
                         audience=AUDIENCE, options=options)  # fmt: skip
     if not claims["iat"] <= world.clock() < claims["exp"] <= claims["iat"] + 300:
         raise jwt.ExpiredSignatureError("not valid now")

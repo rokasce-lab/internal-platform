@@ -13,7 +13,6 @@ import httpx2
 import jwt
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ec import SECP256R1, EllipticCurvePrivateKey
-from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 from . import settings
@@ -46,7 +45,7 @@ class Assertion(httpx2.Auth):
 
 def _mint(person: Person, agent_id: str, run_id: str, now: int) -> str:
     config = settings.assertion()
-    key, algorithm = _signing_key(config.key)
+    key = _signing_key(config.key)
     claims = {
         "iss": config.issuer,
         "sub": person.subject,
@@ -58,11 +57,10 @@ def _mint(person: Person, agent_id: str, run_id: str, now: int) -> str:
         "act": {"client_id": config.issuer, "sub": agent_id},  # who acts for the person (RFC 8693, 4.1)
         "run_id": run_id,
     }
-    return jwt.encode(claims, key, algorithm=algorithm, headers={"kid": config.key_id})
+    return jwt.encode(claims, key, algorithm="ES256", headers={"kid": config.key_id})
 
 
-def _signing_key(pem: str) -> tuple[EllipticCurvePrivateKey | RSAPrivateKey, str]:
-    """The key and the algorithm it signs with."""
+def _signing_key(pem: str) -> EllipticCurvePrivateKey:
     try:
         key = load_pem_private_key(pem.encode(), password=None)
     except (
@@ -71,9 +69,6 @@ def _signing_key(pem: str) -> tuple[EllipticCurvePrivateKey | RSAPrivateKey, str
         UnsupportedAlgorithm,
     ):  # whatever the library says about the text stays out of the trace
         raise RuntimeError("MCP_ASSERTION_KEY is not an unencrypted PEM private key.") from None
-    match key:
-        case EllipticCurvePrivateKey(curve=SECP256R1()):
-            return key, "ES256"
-        case RSAPrivateKey(key_size=size) if size >= 2048:
-            return key, "RS256"
-    raise RuntimeError("MCP_ASSERTION_KEY must be a P-256 key (ES256) or an RSA key of at least 2048 bits (RS256).")
+    if isinstance(key, EllipticCurvePrivateKey) and isinstance(key.curve, SECP256R1):
+        return key
+    raise RuntimeError("MCP_ASSERTION_KEY must be a P-256 key (ES256).")

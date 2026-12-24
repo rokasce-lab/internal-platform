@@ -16,7 +16,7 @@ from conftest import sign_in
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.serialization import BestAvailableEncryption, Encoding, NoEncryption, PrivateFormat
 from standins import AUDIENCE, World, call
-from test_chat import KEY, ask
+from test_chat import KEY, ask, question
 
 from agent_chat import db, delegation
 from agent_chat.oidc import Person
@@ -197,11 +197,38 @@ def test_a_refused_person_has_no_access(ana: httpx.Client, delegating: World, me
     assert not {"mcpk_finance", "mcpk_base"} & set(tokens(delegating))
 
 
-def test_an_assertion_the_gateway_does_not_trust_is_a_refusal(ana: httpx.Client, delegating: World) -> None:
+def test_an_assertion_the_gateway_does_not_trust_is_the_platforms_fault(ana: httpx.Client, delegating: World) -> None:
     delegating.gateway_trusts = ec.generate_private_key(ec.SECP256R1()).public_key()
     error = failure(ask(ana, "What was revenue?"))
-    assert "no access through the Finance agent: MCP gateway: HTTP 401: InvalidSignatureError" in error
-    assert "mcpk_finance" not in tokens(delegating)
+    assert "The platform's credential for the Finance agent was not accepted." in error
+    assert "MCP gateway: HTTP 401: InvalidSignatureError" in error
+    assert "NoAccess" not in error
+    assert "no access" not in error
+    assert not {"mcpk_finance", "mcpk_base"} & set(tokens(delegating))
+
+
+@pytest.mark.parametrize("mode", ["service-key", "person-assertion"])
+def test_only_the_owner_asks_in_a_conversation(
+    ana: httpx.Client, delegating: World, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """An admin reads it, but an answer with the admin's rights would be there for the owner to read."""
+    monkeypatch.setenv("MCP_GATEWAY_CREDENTIAL", mode)
+    if mode == "service-key":
+        delegating.gateway_trusts = None
+    ask(ana, "What was revenue?")
+    pages = ("/api/conversations/c1", "/api/conversations/c1/trace")
+    before = [ana.get(page).json() for page in pages]
+    reached = len(delegating.model_requests), len(delegating.gateway_requests)
+
+    for email, status, readable in (("root@example.com", 403, 200), ("bo@example.com", 404, 404)):
+        other = sign_in(ana, email)
+        assert other.post("/api/chat", json=question("And costs?")).status_code == status
+        assert [other.get(page).status_code for page in pages] == [readable] * 2
+
+    owner = sign_in(ana)
+    assert [owner.get(page).json() for page in pages] == before
+    assert (len(delegating.model_requests), len(delegating.gateway_requests)) == reached
+    assert ask(owner, "And costs?")[-1]["type"] == "finish"
 
 
 @pytest.mark.parametrize("refused", [False, True])
@@ -238,16 +265,12 @@ def test_by_default_the_agents_key_is_sent(
     assert tokens(world) == ["mcpk_finance"]
 
 
-def test_the_key_may_be_a_file_and_rsa(
+def test_the_key_may_be_a_file(
     ana: httpx.Client, delegating: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    (tmp_path / "key.pem").write_text(pem(key))
+    (tmp_path / "key.pem").write_text(PEM)
     monkeypatch.setenv("MCP_ASSERTION_KEY", str(tmp_path / "key.pem"))
-    delegating.gateway_trusts = key.public_key()
     ask(ana, "What was revenue?")
-    [token] = tokens(delegating)
-    assert jwt.get_unverified_header(token)["alg"] == "RS256"
     assert agent_spans()[0]["status"] == "ok"
 
 
@@ -263,6 +286,7 @@ def test_the_key_may_be_a_file_and_rsa(
         ("MCP_ASSERTION_KEY", PEM.replace("\n", "\n!", 2), "not an unencrypted PEM private key"),
         ("MCP_ASSERTION_KEY", pem(SIGNING_KEY, BestAvailableEncryption(b"x")), "not an unencrypted PEM private key"),
         ("MCP_ASSERTION_KEY", pem(ec.generate_private_key(ec.SECP384R1())), "must be a P-256 key"),
+        ("MCP_ASSERTION_KEY", pem(rsa.generate_private_key(65537, 2048)), "must be a P-256 key"),
     ],
 )
 def test_wrong_settings_reach_no_gateway(

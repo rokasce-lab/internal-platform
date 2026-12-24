@@ -65,8 +65,7 @@ def _say_status(agent: DomainAgent, person: Person | None) -> Callable[[httpx2.R
     """The MCP client's own errors leave the status out, and a wrong key would look like an outage."""
 
     async def check(response: httpx2.Response) -> None:
-        refused = response.status_code in (401, 403)
-        if not refused and response.status_code < 500:
+        if response.status_code not in (401, 403) and response.status_code < 500:
             return
         await response.aread()
         # The error goes to the trace and the model: it doesn't say who the person is, nor repeat the credential, which
@@ -75,7 +74,12 @@ def _say_status(agent: DomainAgent, person: Person | None) -> Callable[[httpx2.R
         if credential := response.request.headers.get("Authorization", "").removeprefix("Bearer "):
             said = said.replace(credential, "[credential]")
         said = f"HTTP {response.status_code}: {said[:500]}"
-        if refused and person:
+        if response.status_code == 401:
+            raise RuntimeError(
+                f"The platform's credential for the {agent.label} was not accepted. This is a fault of the platform, "
+                f"not of anyone's access rights: MCP gateway: {said}"
+            )
+        if response.status_code == 403 and person:
             raise NoAccess(f"The person who asked has no access through the {agent.label}: MCP gateway: {said}")
         raise RuntimeError(f"MCP gateway: {said}")
 
