@@ -8,19 +8,21 @@ import asyncio
 import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import httpx2
 from mcp import Client
 from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+from mcp.types import RequestParamsMeta
 
 from . import prompts, settings
 from .definitions import DOMAIN_AGENTS, EXTERNAL_AGENTS, DomainAgent, ExternalAgent
 from .loop import Result, Tool, run_agent
 from .messages import Answer, Chunk, Emit, for_model
-from .tracer import Tracer
+from .tracer import Span, Tracer
 
 ORCHESTRATOR_MAX_STEPS = 6
 DOMAIN_MAX_STEPS = 15
@@ -61,16 +63,39 @@ async def _say_status(response: httpx2.Response) -> None:
         raise RuntimeError(f"MCP gateway: HTTP {response.status_code}: {response.text[:500]}")
 
 
+REQUEST_ID = "X-Request-Id"
+_tool_span: ContextVar[str | None] = ContextVar("tool_span", default=None)
+"""The span of the gateway tool call being made. The MCP client takes no headers per call, but it sends each request in
+the context of the call that asked for it."""
+
+
+async def _name_the_call(request: httpx2.Request) -> None:
+    if span_id := _tool_span.get():
+        request.headers[REQUEST_ID] = span_id
+
+
+def _trace_context(tracer: Tracer, span: Span) -> RequestParamsMeta:
+    """The `_meta` for a gateway request made for this span. Also records on the span what the request is sent with."""
+    traceparent = tracer.traceparent(span)
+    span.attrs |= {"requestId": span.id, "traceparent": traceparent}
+    return cast(RequestParamsMeta, {"traceparent": traceparent})
+
+
 @asynccontextmanager
-async def _gateway(agent: DomainAgent) -> AsyncGenerator[list[Tool]]:
-    """The gateway tools this agent may use, while the connection is open."""
+async def _gateway(agent: DomainAgent, tracer: Tracer, agent_span: Span) -> AsyncGenerator[list[Tool]]:
+    """The gateway tools this agent may use, while the connection is open.
+
+    Every request carries the id of the span it is made for, which joins the trace to the gateway's usage log: a tool
+    call its own span's, the rest (handshake, tool list, goodbye) the agent's.
+    """
     key = settings.optional(agent.key_variable)
     if not key:
         raise RuntimeError(f"No MCP gateway service account is configured for the {agent.label}.")
     url = settings.optional("MCP_GATEWAY_URL", "https://mcp.internal.example/mcp")
     prefix = settings.optional(agent.prefix_variable, agent.default_prefix)
-    http = create_mcp_http_client(headers={"Authorization": f"Bearer {key}"})
-    http.event_hooks = {"response": [_say_status]}
+    http = create_mcp_http_client(headers={"Authorization": f"Bearer {key}", REQUEST_ID: agent_span.id})
+    http.event_hooks = {"request": [_name_the_call], "response": [_say_status]}
+    meta = _trace_context(tracer, agent_span)
     async with (
         http,
         # ToolHive's virtual MCP server expects the older initialize handshake: "legacy". A result that doesn't match its
@@ -79,15 +104,16 @@ async def _gateway(agent: DomainAgent) -> AsyncGenerator[list[Tool]]:
     ):
 
         def tool(name: str, description: str, parameters: dict[str, Any]) -> Tool:
-            async def run(arguments: dict[str, Any], _span: str, _progress: Callable[[Any], None]) -> Any:
-                result = await client.call_tool(name, arguments)
+            async def run(arguments: dict[str, Any], span: Span, _progress: Callable[[Any], None]) -> Any:
+                with _tool_span.set(span.id):
+                    result = await client.call_tool(name, arguments, meta=_trace_context(tracer, span))
                 return result.model_dump(mode="json", by_alias=True, exclude_none=True)
 
             return Tool(name, description, parameters, run, _tool_text, dynamic=True)
 
         tools, cursor = [], None
         while True:
-            page = await client.list_tools(cursor=cursor)
+            page = await client.list_tools(cursor=cursor, meta=meta)
             tools += [
                 tool(t.name, t.description or "", t.input_schema) for t in page.tools if t.name.startswith(prefix)
             ]
@@ -103,7 +129,7 @@ def _tool_text(result: dict[str, Any]) -> str:
 
 
 def _domain_tool(agent: DomainAgent, version: prompts.Version, tracer: Tracer) -> Tool:
-    async def run(arguments: dict[str, Any], span_id: str, progress: Callable[[Any], None]) -> dict[str, Any]:
+    async def run(arguments: dict[str, Any], tool_span: Span, progress: Callable[[Any], None]) -> dict[str, Any]:
         task, started, shown = _task(arguments), time.monotonic(), 0.0
         answer = Answer()
 
@@ -125,8 +151,8 @@ def _domain_tool(agent: DomainAgent, version: prompts.Version, tracer: Tracer) -
                 shown = time.monotonic()
                 progress(state("running"))
 
-        with tracer.span("agent", agent.id, span_id, {"task": task}, promptVersion=version) as span:
-            async with _gateway(agent) as tools:
+        with tracer.span("agent", agent.id, tool_span.id, {"task": task}, promptVersion=version) as span:
+            async with _gateway(agent, tracer, span) as tools:
                 span.attrs["gatewayTools"] = [tool.name for tool in tools]
                 history = [{"role": "user", "content": task}]
                 result = await run_agent(tracer, span.id, agent.instructions, history, tools, DOMAIN_MAX_STEPS, emit)
@@ -138,10 +164,10 @@ def _domain_tool(agent: DomainAgent, version: prompts.Version, tracer: Tracer) -
 
 
 def _external_tool(agent: ExternalAgent, tracer: Tracer) -> Tool:
-    async def run(arguments: dict[str, Any], span_id: str, _progress: Callable[[Any], None]) -> dict[str, Any]:
+    async def run(arguments: dict[str, Any], tool_span: Span, _progress: Callable[[Any], None]) -> dict[str, Any]:
         task, started = _task(arguments), time.monotonic()
         input = {"agentId": agent.agent_id, "task": task}
-        with tracer.span("external", agent.id, span_id, input, user=tracer.owner) as span:
+        with tracer.span("external", agent.id, tool_span.id, input, user=tracer.owner) as span:
             request = {"model": agent.agent_id, "messages": [{"role": "user", "content": task}]}
             response = await _call_external(agent, request)
             span.output = {"request": request, "response": response}

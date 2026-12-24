@@ -16,7 +16,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from openai import APIStatusError
 
@@ -86,6 +86,11 @@ class Tracer:
             db.finish_span(span.id, span.output, self._error_text(error), span.attrs)
             raise
         db.finish_span(span.id, span.output, None, span.attrs)
+
+    def traceparent(self, span: Span) -> str:
+        """The span as W3C trace context: the turn is the trace. A parent id is half as long as our span ids, so it is
+        the first half of one."""
+        return f"00-{UUID(self.turn_id).hex}-{UUID(span.id).hex[:16]}-01"
 
     def finish(self, answer: str | None, error: BaseException | None = None) -> None:
         db.finish_turn(self.turn_id, answer, self._error_text(error) if error else None)

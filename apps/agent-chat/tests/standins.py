@@ -51,6 +51,7 @@ class World:
         self.model_requests: list[dict[str, Any]] = []
         self.delay = 0.0
         self.last_chunk: dict[str, Any] = {}
+        self.gateway_requests: list[dict[str, Any]] = []
         self.gateway_status = 0  # an error for every call
         self.gateway_goodbye = 0.0  # seconds to close a session
         self.service: tuple[int, dict[str, str]] = (200, {})
@@ -64,6 +65,8 @@ app = FastAPI(lifespan=lambda _: gateway.session_manager.run())
 @app.middleware("http")
 async def gateway_moods(request: Request, call_next: Any) -> Response:
     if request.url.path == "/mcp":
+        body = json.loads(await request.body() or "{}")
+        world.gateway_requests.append({"method": request.method, "headers": dict(request.headers), "body": body})
         if world.gateway_status:
             return Response("who are you?", world.gateway_status)
         if request.method == "DELETE":
