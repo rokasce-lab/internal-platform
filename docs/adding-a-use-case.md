@@ -146,6 +146,31 @@ own: the server doesn't start when the variable is empty, or when another workfl
 may start the workflow gets its results with the service identity's rights, so name only those who may see them. More
 is in [identity](identity.md#runs).
 
+A workflow with a service identity can also run by itself. Add a schedule: a cron expression, the timezone it is read
+in, and the parameters of the runs that it starts.
+
+```python
+from agent_chat.run import Schedule
+
+Workflow(
+    ...,
+    service_identity=ServiceIdentity("lead-generation", "LEAD_GENERATION_GATEWAY_KEY"),
+    schedule=Schedule("0 6 * * 1", "Europe/Vilnius", {"market": "LT"}),  # Mondays at 06:00 in Vilnius
+)
+```
+
+- The server starts one run for each slot, as the service identity. Without a service identity the server doesn't
+  start.
+- The parameters are the same in every scheduled run. What changes from run to run, such as today's list of leads,
+  is for the first step to load. The news workflow has no schedule for that reason: its caller hands it the companies.
+- A run may start late, or not at all: after downtime only the newest missed slot runs, and none that is more than a
+  day old. And a slot gets its run even when the last run is still going. So a step shouldn't assume that it runs at
+  the minute the schedule says, nor that it runs alone.
+- The tests have a small scheduled use case:
+  [`morning_report`](../apps/agent-chat/tests/fixtures/use_cases/morning_report/__init__.py).
+
+All of the rules are in [schedules](architecture.md#schedules).
+
 ### 5. Call a model through the platform
 
 A use case holds no model key. It calls `complete` from `agent_chat.gateways`, which uses the platform's key and, unless
@@ -228,3 +253,5 @@ gateway's owners. The first use case needed four changes, which every later one 
 | not judging an article twice after a restart | `StepContext.once`: a step's items, stored one by one |
 | the master list app reading its results | `GET /api/runs/<id>` answers the API key that started the run |
 | tunable values and the event types, checked and recorded on each run | `Settings` in `agent_chat.run`, and `StepContext.settings` |
+
+Since then, for workflows that nobody starts: `ServiceIdentity` and `Schedule` in `agent_chat.run`.

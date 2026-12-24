@@ -15,12 +15,16 @@ router = APIRouter()
 
 Kind = Literal["chat", "workflow"]
 Status = Literal["queued", "running", "succeeded", "failed", "cancelled"]
+Trigger = Literal["chat", "api", "manual", "schedule"]
 
 
 @router.get("/api/runs")
-async def list_runs(user: auth.SignedIn, kind: Kind | None = None, status: Status | None = None) -> dict[str, Any]:
-    """The newest 200: everyone's for an admin, else those that the person started."""
-    return {"runs": db.list_runs(kind, status, None if user.is_admin else user.email)}
+async def list_runs(
+    user: auth.SignedIn, kind: Kind | None = None, status: Status | None = None, trigger: Trigger | None = None
+) -> dict[str, Any]:
+    """The newest 200: everyone's for an admin, else those that the person started. So the runs that a schedule
+    started are an admin's to list: `trigger=schedule`, with `status=failed` for those that need someone."""
+    return {"runs": db.list_runs(kind, status, None if user.is_admin else user.email, trigger)}
 
 
 async def _reader(request: Request) -> auth.User | auth.ApiCaller:
@@ -110,7 +114,10 @@ async def start_workflow(
 
 def may_still_run(started_by: StartedBy) -> bool:
     """Whether they could still come in to start a workflow: asked before resuming a run that they started. Whether
-    the workflow is still open to them is asked there too (Workflow.open_to)."""
+    the workflow is still open to them is asked there too (Workflow.open_to), which is all there is to ask of a
+    schedule: it comes in through no door of this layer."""
+    if started_by.kind == "schedule":
+        return True
     if started_by.kind == "person":
         return oidc.allowed(started_by.name)
     return started_by.name in settings.pairs("API_KEYS")

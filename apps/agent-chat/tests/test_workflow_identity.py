@@ -458,6 +458,7 @@ def test_the_inventory_lists_the_workflows(
         "version": "1",
         "steps": ["fetch", "send", "report"],
         "serviceIdentity": {"name": "errand-runner", "variable": "ERRAND_GATEWAY_KEY"},
+        "schedule": None,
         "mayStart": {"admins": True, "peopleCount": 1, "apiKeys": ["evals", "other"], "people": ["ana@example.com"]},
     }
     assert listed["greeting"] == {
@@ -465,6 +466,7 @@ def test_the_inventory_lists_the_workflows(
         "version": "1",
         "steps": ["greet"],
         "serviceIdentity": None,
+        "schedule": None,
         "mayStart": {"admins": True, "peopleCount": 0, "apiKeys": [], "people": []},
     }
     assert listed["word-count"]["mayStart"] == {

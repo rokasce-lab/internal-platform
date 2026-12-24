@@ -1,10 +1,12 @@
 """What Security reviews: the orchestrator and every loaded agent, what each may reach and as whom; and every registered
-workflow, what it runs as and who may start it. Names environment variables, never their values."""
+workflow, what it runs as, who may start it and when it starts by itself. Names environment variables, never their
+values."""
 
+from datetime import datetime
 from typing import Any, get_args
 
 from ..core import settings
-from . import manifests, prompts
+from . import manifests, prompts, scheduler
 from . import workflows as runner
 from .manifests import Agent, DomainAgent, EntryPoint
 
@@ -78,21 +80,34 @@ def _credential(agent: Agent, entry_point: EntryPoint) -> dict[str, str | None]:
     return {"mode": "service-key", "variable": agent.gateway.key_env}
 
 
-def workflows(with_people: bool) -> list[dict[str, Any]]:
+def workflows(with_people: bool, now: datetime | None = None) -> list[dict[str, Any]]:
     """Every registered workflow, in the order of their names. The emails of the people who may start one only
-    `with_people` (for admins): anyone else gets how many there are."""
-    return [_workflow(workflow, with_people) for workflow in runner.registered()]
+    `with_people` (for admins): anyone else gets how many there are. `now` is the moment after which a schedule is
+    next due: the present, unless a test says otherwise."""
+    now = now or scheduler.utc_now()
+    return [_workflow(workflow, with_people, now) for workflow in runner.registered()]
 
 
-def _workflow(workflow: runner.Workflow, with_people: bool) -> dict[str, Any]:
+def _workflow(workflow: runner.Workflow, with_people: bool, now: datetime) -> dict[str, Any]:
     people = sorted({email.lower() for email in workflow.allowed_people})
     service = workflow.service_identity
+    schedule = workflow.schedule
     return {
         "name": workflow.name,
         "version": workflow.version,
         "steps": [step.name for step in workflow.steps],
         # What every run of it runs as, and the variable that has its gateway key. None: a run runs as its starter.
         "serviceIdentity": {"name": service.name, "variable": service.key_env} if service else None,
+        # When the scheduler starts a run of it, and with which parameters. None: only when someone starts one.
+        # nextDue is in milliseconds since 1970, and None while the scheduler is off (SCHEDULER).
+        "schedule": {
+            "cron": schedule.cron,
+            "timezone": schedule.timezone,
+            "parameters": schedule.parameters,
+            "nextDue": scheduler.next_due(workflow, now),
+        }
+        if schedule
+        else None,
         "mayStart": {
             "admins": True,  # any of them, any workflow
             "peopleCount": len(people),

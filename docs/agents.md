@@ -115,6 +115,7 @@ workflow is, and what a service identity is, is in [runs and workflows](architec
 | `name`, `version` | as the workflow was registered |
 | `steps` | the names of its steps, in order |
 | `serviceIdentity` | what every run of it runs as: the service identity's `name`, and the `variable` its gateway key is in. `null` without one: a run then runs as whoever started it |
+| `schedule` | when the server starts a run of it by itself: the `cron` expression, the `timezone` it is read in, the `parameters` of those runs, and `nextDue`, the next slot in milliseconds since 1970. `nextDue` is `null` while the scheduler is switched off (`SCHEDULER`). `null` for a workflow without a [schedule](architecture.md#schedules) |
 | `mayStart` | who may start it: `admins` is always `true`, `peopleCount` is how many people it names and `apiKeys` the names of the API keys it names. For admins only, `people` has those people's emails |
 
 It has names of variables, never values. It doesn't say which tools the gateway grants a service identity: that is set

@@ -101,6 +101,7 @@ apps/agent-chat/src/agent_chat/
 | `loop.py` | one agent run: model call, tool calls, repeat |
 | `runs.py` | chat turns that go on when the request is cut |
 | `workflows.py` | fixed jobs of several steps, resumed after a restart; a step can keep its parts one by one, and call gateway tools as what its run runs as |
+| `schedule.py`, `scheduler.py` | when a workflow runs by itself (a cron expression in a timezone), and the loop that starts those runs |
 | `use_cases.py` | imports the use cases in [`use_cases/`](use_cases/README.md) when the server starts |
 | `manifests.py` | loads and checks the agents' files in [`agents/`](agents): default prompts, gateway accounts, allowed tools |
 | `inventory.py` | the lists of every agent and every workflow, for admins and `INVENTORY_READERS` at `/api/agents` and `/api/workflows` |
@@ -128,10 +129,11 @@ apps/agent-chat/src/agent_chat/
 - **Runs:** every chat turn and workflow run is recorded with who started it, what it ran as, how it ended and what it used. Workflow runs also have their steps, and go on after a restart. See [runs and workflows](docs/architecture.md#runs-and-workflows).
   - *Service identities:* a workflow can declare its own account at the MCP gateway. Its runs then run as that, whoever started them; a workflow without one runs as its starter. A workflow can also name the people who may start it. `GET /api/workflows` lists every workflow for admins and `INVENTORY_READERS`. See [runs](docs/identity.md#runs).
   - *Migrating:* nothing to do by hand. The first start adds the columns that say who started a run to the table of runs, and fills them in for the runs that are there. See [storage](docs/architecture.md#storage).
+  - *Schedules:* a workflow with a service identity can declare a schedule: a cron expression, a timezone and the parameters of its scheduled runs. The server then starts one run for each slot, as that identity. `SCHEDULER=off` switches it off. See [schedules](docs/architecture.md#schedules).
 - **Use cases:** a project's workflows live in their own folder in [`use_cases/`](use_cases/README.md), which the server imports at startup. The first is [partnerships news](use_cases/partnerships_news/README.md): a program hands over companies and reads back the news events worth the partnerships team's time. [Adding a use case](docs/adding-a-use-case.md) uses it as the example.
   - *For programs:* an API key can now read the runs it started, with their results (`GET /api/runs/<id>`).
 - **Prompts:** admins edit them at `/admin/prompts`, with versions. See [prompt versions](docs/architecture.md#prompt-versions).
-- **One pod only:** running turns are kept in memory. See [limits](docs/architecture.md#limits-of-the-current-deployment).
+- **One pod only:** running turns are kept in memory, and a second pod would start every scheduled run a second time. See [limits](docs/architecture.md#limits-of-the-current-deployment).
 
 ### Run locally
 

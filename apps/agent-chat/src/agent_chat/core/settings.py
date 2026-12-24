@@ -74,6 +74,17 @@ def inventory_readers() -> set[str]:
     return {email.lower() for email in names("INVENTORY_READERS")}
 
 
+def scheduler_on() -> bool:
+    """Whether this process starts the runs of the workflows that have a schedule (run/scheduler.py). Off for a local
+    run that should start nothing by itself, and for every process but one where several share a database."""
+    match optional("SCHEDULER", "on"):
+        case "on":
+            return True
+        case "off":
+            return False
+    raise RuntimeError('SCHEDULER must be "on" or "off".')
+
+
 def names_the_person() -> bool:
     """Whether the MCP gateway is told who asked (delegation.py) instead of getting the agent's service account key."""
     match optional("MCP_GATEWAY_CREDENTIAL", "service-key"):

@@ -6,7 +6,12 @@ import pytest
 import standins
 from example_workflow import WORD_COUNT
 
-GATEWAY_KEYS = {"MCP_KEY_FINANCE": "mcpk_finance", "MCP_KEY_NORDSEC_BASE": "mcpk_base"}
+# The agents' keys, and the key of the service identity of fixtures/use_cases/morning_report.
+GATEWAY_KEYS = {
+    "MCP_KEY_FINANCE": "mcpk_finance",
+    "MCP_KEY_NORDSEC_BASE": "mcpk_base",
+    "MORNING_REPORT_GATEWAY_KEY": "mcpk_report",
+}
 USE_CASES = Path(__file__).resolve().parent / "fixtures/use_cases"
 
 
@@ -23,12 +28,13 @@ def ui(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def addresses(ui: Path, tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("UI_DIR", str(ui))
-        for name, value in GATEWAY_KEYS.items():  # the server doesn't start without its agents' keys
+        for name, value in GATEWAY_KEYS.items():  # the server doesn't start without these
             patch.setenv(name, value)
         for name in ("MCP_GATEWAY_CREDENTIAL", "NEXOS_APPS_AGENT_ID"):
             patch.delenv(name, raising=False)
         patch.setenv("DATA_DIR", str(tmp_path_factory.mktemp("start")))  # opened when the server starts
         patch.setenv("USE_CASES_DIR", str(USE_CASES))  # loaded when the server starts
+        patch.setenv("SCHEDULER", "off")  # read when the server starts: the tests say what time it is, not its clock
         from agent_chat import main
         from agent_chat.entrypoints import chat
         from agent_chat.run import runs, workflows
@@ -67,6 +73,7 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, addresses: tuple[str,
         "NEXOS_AGENT_API_KEY": "",
         "BUSINESS_CONTEXT_URL": f"{outside}/service",
         "BUSINESS_CONTEXT_TOKEN": "platform-token",
+        "SCHEDULER": "",
     }.items():
         monkeypatch.setenv(name, value)
     standins.world.__init__()

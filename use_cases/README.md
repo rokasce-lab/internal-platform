@@ -86,7 +86,7 @@ From the platform, only what these two packages name in their `__all__`, importe
 
 | Package | For | Offers today |
 |---|---|---|
-| `agent_chat.run` | defining and registering workflows, declaring their settings files, and what a step is given | `Workflow`, `Step`, `StepContext`, `GiveUp`, `RunsAs`, `ServiceIdentity`, `Settings`, `register`. A step calls a gateway tool with its `StepContext`: `context.call_tool` |
+| `agent_chat.run` | defining and registering workflows, declaring their settings files, and what a step is given | `Workflow`, `Step`, `StepContext`, `GiveUp`, `RunsAs`, `ServiceIdentity`, `Schedule`, `Settings`, `register`. A step calls a gateway tool with its `StepContext`: `context.call_tool` |
 | `agent_chat.gateways` | calling a model, and handling a gateway tool that fails | `complete`, `Completion`: one plain model call, with the platform's key. `ToolError`: what `context.call_tool` raises when the tool says it failed |
 
 So `from agent_chat.run import Step` is fine, and `from agent_chat.run.workflows import Step` or anything from
@@ -137,6 +137,9 @@ a structured result with an output schema, tools that take a batch, and writes t
   (`service_identity=ServiceIdentity(name, variable)`) has its own account at the MCP gateway, and every run of it runs
   as that. The run's record says who started it either way. See
   [adding a use case](../docs/adding-a-use-case.md#4-decide-who-may-start-it-and-what-it-runs-as).
+- **A workflow can run by itself.** One that declares a schedule (`schedule=Schedule("0 6 * * 1", "Europe/Vilnius")`)
+  is started by the server at each slot, as its service identity, which it must then have. No use case in the repo
+  has one yet. See [schedules](../docs/architecture.md#schedules).
 - **Names:** the folder's name is a Python package name, so lower-case letters, digits and `_`. A folder called `data`
   is ignored by git and left out of the image.
 - **Agents are not found here yet.** A use case's agent definitions are meant to live in its folder too, but the server

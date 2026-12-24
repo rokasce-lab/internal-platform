@@ -13,6 +13,9 @@ Nobody asks as the third kind of identity. It is only what a workflow's runs run
 - **A service identity**, one for each workflow that declares one: that workflow's own account at the MCP gateway. See
   [runs](#runs).
 
+A run can also start with nobody asking: a workflow's **schedule** starts it. A schedule is no identity and has no
+rights. The run it starts runs as the workflow's service identity.
+
 ## Who the gateway sees
 
 | Asker | Mode | What the gateway gets | Who the gateway sees |
@@ -139,8 +142,8 @@ conversations, and someone given a former colleague's address would see that col
 ## Runs
 
 Every chat turn and workflow run is recorded with two things: who or what **started** it, and what it **runs as**,
-which is whose rights it has. A person is recorded with email and `sub`, a program with its key's name, and a service
-identity with its name.
+which is whose rights it has. A person is recorded with email and `sub`, a program with its key's name, a service
+identity with its name, and a schedule with the name of the workflow that declares it.
 
 | Run | Started by | Runs as |
 |---|---|---|
@@ -148,6 +151,7 @@ identity with its name.
 | Tool API turn | the program | the same program |
 | Workflow without a service identity | the person or program that started it | the same |
 | Workflow with a service identity | the person or program that started it | the service identity, whoever started it |
+| Workflow started by its schedule | the schedule | the service identity, which a workflow with a schedule must have |
 
 Who started a run decides who may read it:
 
@@ -161,13 +165,19 @@ Who started a run decides who may read it:
 `allowed_people`, programs by their key's name in `allowed_api_keys`. Both are empty unless the workflow says
 otherwise. A person starts one from the platform's own pages, like any other change.
 
+**Scheduled runs.** A run that a workflow's [schedule](architecture.md#schedules) started was started by nobody, so
+only admins can read it. A program can't, also not one whose API key has the workflow's name: the record says that a
+schedule started the run, not an API key. Nothing that comes in over HTTP can start a run as a schedule: only the
+server's own scheduler does, and only for the workflow that declares the schedule.
+
 **Service identities.** A workflow can declare a service identity where it is registered: a name, and the name of the
 environment variable that has its gateway key. Every run of that workflow then runs as the service identity, whoever
 started it, and its steps are told so (`context.runs_as`). The run still records who started it.
 
 There is one per workflow, so that the gateway can grant each workflow only its own tools, and so that the gateway's
 log names the workflow. A job that nobody starts by hand then doesn't run with one person's rights, and doesn't stop
-when that person leaves. A workflow without a service identity runs as whoever started it.
+when that person leaves. A workflow without a service identity runs as whoever started it. That is why a workflow
+with a schedule must declare one: the server doesn't start otherwise.
 
 The server doesn't start when a workflow's service identity can't be used:
 
@@ -187,6 +197,8 @@ something else. It is resumed only if:
   `allowed_people`, for the runs of that workflow
 - for a run that runs as a service identity: the workflow still declares that service identity, and its variable is
   set
+- for a run that a schedule started: the workflow still declares a schedule. Whether the scheduler is switched on
+  doesn't matter
 
 Otherwise the run fails, and its error says which of these it was. Like conversations, runs go by email.
 

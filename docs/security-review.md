@@ -17,6 +17,7 @@ and [agents.md](agents.md).
 | Who may start a workflow | admins, and the programs it names | also the people it names | `run/workflows.py`, `entrypoints/run_api.py` |
 | What a workflow's step can reach | models, with the platform's key. Other systems were to get clients in the platform, each with its own credential | models, and the MCP gateway's tools as what the run runs as. A use case opens no connection of its own: [one way out](architecture.md#one-way-out) | `gateways/mcp.py`: `call_tool`; `run/workflows.py`: `StepContext.call_tool` |
 | Record of a step's calls | none | every model and gateway tool call, with the attempt that made it | `core/tracer.py`: `StepTracer` |
+| Unattended runs | none: someone started every run | a workflow can declare a schedule. The server starts its runs, each as the workflow's service identity, which it must have | `run/schedule.py`, `run/scheduler.py` |
 
 ## The lists of agents and workflows
 
@@ -28,7 +29,9 @@ get no other admin right: put reviewers there. The fields, and what the list can
 
 `GET /api/workflows`, for the same people, lists every registered workflow: its version and steps, who may start it
 (the people's emails for admins only, how many there are for the others), and the service identity that its runs run
-as, with the variable its key is in. A workflow without one runs as whoever starts it. This list has no secrets either.
+as, with the variable its key is in. A workflow without one runs as whoever starts it. For a workflow that runs by
+itself, it has the schedule, the parameters of the scheduled runs and when the next one is due. This list has no
+secrets either.
 Check it against the accounts that the gateway's owners issued: one for each workflow with a service
 identity, granted only that workflow's tools.
 
@@ -98,6 +101,12 @@ identity, granted only that workflow's tools.
     results, with the service identity's rights at the gateway, not their own. Name in `allowed_people` and
     `allowed_api_keys` only those who may see what the workflow returns.
 17. **What the gateway grants each service identity has not been checked.** It is the gateway's owners' to set up.
+18. **Nobody is told when a scheduled run fails.** A run that a schedule started is recorded like any other, and only
+    admins can read it: `GET /api/runs?trigger=schedule&status=failed`. There is no alert.
+19. **Two instances would run every scheduled job twice.** Nothing locks a slot between instances: each has its own
+    database. The deployment is one pod, and a second instance needs `SCHEDULER=off`.
+20. **A schedule can't be changed or stopped without a deploy,** apart from switching off the whole scheduler
+    (`SCHEDULER=off`). It is code, reviewed like the workflow's steps.
 
 ## Checked only against stand-ins
 

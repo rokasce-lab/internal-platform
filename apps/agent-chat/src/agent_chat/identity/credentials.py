@@ -21,8 +21,8 @@ class NoDataAccess(Exception):
 class StartedBy:
     """Who or what started a run. Recorded on the run, and what decides whether it may be started and read."""
 
-    kind: Literal["person", "api_key"]
-    name: str  # the person's email, or the API key's name in API_KEYS
+    kind: Literal["person", "api_key", "schedule"]
+    name: str  # the person's email, the API key's name in API_KEYS, or the name of the workflow whose schedule it is
     subject: str | None = None  # the sign-in provider's id for the person
 
 
