@@ -78,8 +78,7 @@ class Http(_Strict):
     """How an external agent is called: at NEXOS_API_URL, with these."""
 
     agent_id_env: Annotated[str, _variable()]
-    """The variable with its id in nexos.ai. The agent is off while it is empty. No two agents share
-    one."""
+    """The variable with its id in nexos.ai. The agent is off while it is empty. No two agents share one."""
     api_key_env: Annotated[str, _variable()]
 
 
