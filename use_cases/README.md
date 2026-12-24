@@ -147,10 +147,11 @@ a structured result with an output schema, tools that take a batch, and writes t
 - **A step calls a gateway tool with `await context.call_tool(name, arguments)`**, and gets the tool's structured
   result where it gives one, else its text. The gateway is shown the credential of whoever the run is for: for a run
   that a program started, that program's gateway key (`API_GATEWAY_KEYS`). A run without one fails the step at once and
-  says so, which today includes every run that runs as a person. What the errors are, and what a call costs at the
+  says so, which today includes every run that runs as a person, and so does a tool that identity isn't granted. Each
+  call carries the step's idempotency key as `idempotencyKey` in the request's `_meta`. What the errors are, and what a call costs at the
   gateway, is under [the workflow runner](../docs/architecture.md#the-workflow-runner).
 - **Both kinds of call are recorded** with the attempt that made them, with what was sent and what came back:
-  `GET /api/runs/<id>?trace=true`. So a secret or personal data that a step puts into a prompt or a tool's arguments is
+  `GET /api/runs/<id>?trace=true`, for admins and the person who started the run, not for programs. So a secret or personal data that a step puts into a prompt or a tool's arguments is
   stored until the run is deleted.
 - **A step that does many things of one kind keeps each with `context.once`**, so that another attempt, also after a
   restart, does only what is left: see [after a restart](../docs/architecture.md#after-a-restart).

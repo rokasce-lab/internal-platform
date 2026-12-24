@@ -30,14 +30,21 @@ class NoAccess(Exception):
     """The gateway refused the person an agent works for."""
 
 
+class NotGranted(Exception):
+    """The gateway does not offer the run's identity this tool, or refuses it: another attempt would be refused too."""
+
+
 class ToolError(Exception):
     """A gateway tool said that the call failed: this is what it said. Raised to a workflow's step, which may go on
     without the answer."""
 
 
-def _say_status(label: str, person: Person | None) -> Callable[[httpx2.Response], Awaitable[None]]:
+def _say_status(
+    label: str, person: Person | None, refused: Callable[[str], Exception] | None = None
+) -> Callable[[httpx2.Response], Awaitable[None]]:
     """The MCP client's own errors leave the status out, and a wrong key would look like an outage. `label` is whose
-    credential the gateway was shown: an agent's label, or the like for a run."""
+    credential the gateway was shown: an agent's label, or the like for a run. `refused` makes the error for a 403 that
+    names no person."""
 
     async def check(response: httpx2.Response) -> None:
         if response.status_code not in (401, 403) and response.status_code < 500:
@@ -56,6 +63,8 @@ def _say_status(label: str, person: Person | None) -> Callable[[httpx2.Response]
             )
         if response.status_code == 403 and person:
             raise NoAccess(f"The person who asked has no access through the {label}: MCP gateway: {said}")
+        if response.status_code == 403 and refused:
+            raise refused(f"MCP gateway: {said}")
         raise RuntimeError(f"MCP gateway: {said}")
 
     return check
@@ -138,7 +147,7 @@ def _tool_text(result: dict[str, Any]) -> str:
     return _texts(result) or "The tool returned no text."
 
 
-async def call_tool(runs_as: RunsAs, name: str, arguments: dict[str, Any]) -> Any:
+async def call_tool(runs_as: RunsAs, name: str, arguments: dict[str, Any], idempotency_key: str) -> Any:
     """One call of a gateway tool for the attempt at a workflow's step that this is called in, recorded as a span of
     that attempt. Returns the tool's structured result where it gives one, else its text.
 
@@ -148,10 +157,12 @@ async def call_tool(runs_as: RunsAs, name: str, arguments: dict[str, Any]) -> An
 
     Each call has a connection of its own: a step may call tools from several tasks at once, and the MCP client must
     be left by the task that entered it. So every request of the call, handshake and goodbye included, carries the id
-    of the call's span, and the call itself the span's trace context, as an agent's tool call does.
+    of the call's span, and the call itself the span's trace context, as an agent's tool call does. The call's `_meta`
+    also has `idempotencyKey`: the step's, the same in every attempt, so that a connector can refuse to repeat a write.
 
-    ToolError when the tool says that it failed. Anything else that goes wrong is raised as the client raises it, taken
-    out of the group the client puts it in.
+    NotGranted, before the call, when the tools listed for the identity don't include this one, and when the gateway
+    refuses the identity (403). ToolError when the tool says that it failed. Anything else that goes wrong is raised
+    as the client raises it, taken out of the group the client puts it in.
     """
     step = current_step()
     if not step:
@@ -159,7 +170,11 @@ async def call_tool(runs_as: RunsAs, name: str, arguments: dict[str, Any]) -> An
     key = _gateway_key(runs_as)
     with step.span("tool", name, arguments, gatewayCredential="service-key") as span:
         http = create_mcp_http_client(headers={REQUEST_ID: span.id, "Authorization": f"Bearer {key}"})
-        http.event_hooks = {"response": [_say_status("run's identity", None)]}
+
+        def refused(said: str) -> NotGranted:
+            return NotGranted(f"The run's identity is not granted the tool {name}: {said}")
+
+        http.event_hooks = {"response": [_say_status("run's identity", None, refused)]}
         url = settings.optional("MCP_GATEWAY_URL", "https://mcp.internal.example/mcp")
         meta = _trace_context(step, span)
         try:
@@ -170,6 +185,14 @@ async def call_tool(runs_as: RunsAs, name: str, arguments: dict[str, Any]) -> An
                     streamable_http_client(url, http_client=http), mode="legacy", validate_tool_results=False
                 ) as client,
             ):
+                offered, cursor = False, None
+                while not offered:
+                    page = await client.list_tools(cursor=cursor, meta=meta)
+                    offered = any(tool.name == name for tool in page.tools)
+                    cursor = page.next_cursor
+                    if not offered and not cursor:
+                        raise refused("the gateway does not offer it")
+                meta = cast(RequestParamsMeta, {**meta, "idempotencyKey": idempotency_key})
                 result = await client.call_tool(name, arguments, meta=meta)
         except BaseExceptionGroup as group:
             raise first_error(group) from None

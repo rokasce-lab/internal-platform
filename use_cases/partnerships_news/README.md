@@ -276,8 +276,8 @@ It is the only source. The tests have one of their own, which finds the articles
 - **The model in the tests is a stand-in**: the tests' server answers the classification calls. How well a real
   model scores articles has not been measured.
 - **These model calls are recorded in full.** Each search and each classification is a span of the attempt that made
-  it, with the messages and the reply: `GET /api/runs/<id>?trace=true`, for the program that started the run and for
-  admins. They stay until the run is deleted.
+  it, with the messages and the reply: `GET /api/runs/<id>?trace=true`, for admins. The program that started the run
+  reads its parameters and results, not this trace (`403`). They stay until the run is deleted.
 
 ## Limits
 

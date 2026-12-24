@@ -312,7 +312,8 @@ step: classify, attempt 1
 ```
 
 They are recorded by the same rules as a turn's: full inputs and outputs, an error in place of the output when the call
-failed, and never a credential. `GET /api/runs/<id>?trace=true` gives them with the run: see [endpoints](#endpoints).
+failed, and never a credential. `GET /api/runs/<id>?trace=true` gives them with the run, to admins and to the person
+who started it, not to programs: see [endpoints](#endpoints).
 
 ## Runs and workflows
 
@@ -389,13 +390,18 @@ stateDiagram-v2
   - *As whom:* the gateway is shown the credential of what the run runs as: the service identity's key, or for a run
     that runs as a program, that program's in `API_GATEWAY_KEYS`. A run without one, such as one that runs as a person,
     fails that step at once and says so. No other identity's key is used instead: see
-    [identity.md](identity.md#in-a-workflows-step).
+    [identity.md](identity.md#in-a-workflows-step). A tool that the gateway doesn't list for that identity, and a
+    gateway that refuses it (`403`), also fail the step at once (`GiveUp`), with a message that says the identity is
+    not granted the tool: another attempt would be refused too.
+  - *Written once:* every call carries the step's idempotency key as `idempotencyKey` in the MCP request's `_meta`,
+    the same in every attempt and after a restart, so that a connector can refuse to repeat a write. It is the same for
+    every call the step makes: a connector keys on it together with the tool and what is written.
   - *When it fails:* a tool that says it failed raises `ToolError` from `agent_chat.gateways`, which the step may catch
     and go on. Whether the failure is about one item or about the whole service is the step's to say. Any other error,
     such as a gateway that is down, is raised as the client raises it. Left alone, each fails the attempt, which is
     tried again like any other.
-  - *What it costs:* each call opens its own gateway session, so it is a handshake, the call and a goodbye: five
-    requests against the gateway's limit per key. A step may make calls at once from several tasks.
+  - *What it costs:* each call opens its own gateway session, so it is a handshake, the tool list, the call and a
+    goodbye: six requests against the gateway's limit per key. A step may make calls at once from several tasks.
 - **Both kinds of call are recorded** as spans of the attempt that made them: see [traces](#traces).
 - **A step gets the workflow's settings** as `context.settings[name]`: the run's copy, checked again for each
   attempt. See [a workflow's settings](#a-workflows-settings).
@@ -467,7 +473,7 @@ A run fails instead of going on when:
 | Request | For | Answer |
 |---|---|---|
 | `GET /api/runs?kind=&status=` | signed-in people: the runs they started; admins: everyone's | the newest 200, without parameters, context and steps |
-| `GET /api/runs/<id>` | the same, and programs: the runs that their API key started | the run with its parameters, the settings it was given (`context`), and every attempt at its steps, with each step's result; else `404`. With `?trace=true`, each attempt also has `spans`: the model and gateway tool calls it made |
+| `GET /api/runs/<id>` | the same, and programs: the runs that their API key started | the run with its parameters, the settings it was given (`context`), and every attempt at its steps, with each step's result; else `404`. With `?trace=true`, each attempt also has `spans`: the model and gateway tool calls it made; a program gets `403` for that |
 | `POST /api/workflows/<name>/runs` | admins and the people the workflow names, from the platform's own pages; programs whose API key the workflow names | `202` with `runId` and `status`; `200` for a run that exists already; `400` for parameters that are too large; `404` for a workflow that doesn't exist or that the caller may not start |
 | `GET /api/workflows` | admins and `INVENTORY_READERS` | every registered workflow: its version and steps, what it runs as, and who may start it. See [the inventory](agents.md#the-inventory) |
 | `DELETE /api/runs/<id>` | admins, from the platform's own pages | `200` once the workflow run and its steps are deleted; `409` while it is queued or running; `404` for a chat turn's run, which is deleted with its conversation |

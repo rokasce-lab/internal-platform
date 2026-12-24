@@ -42,7 +42,11 @@ async def read_run(
     and gateway tool calls it made, with what was sent and what came back. A chat turn has no steps: its conversation's
     trace has the details.
     A person reads the runs that they started and an admin everyone's. A program reads the runs that its API key
-    started, which is how it gets the result of a workflow, also of one that runs as a service identity."""
+    started, which is how it gets the result of a workflow, also of one that runs as a service identity, but not their
+    trace: the spans have the use case's prompts and the tools' raw results, which are for admins and the person who
+    started the run."""
+    if trace and isinstance(reader, auth.ApiCaller):
+        raise HTTPException(403, "A program reads a run without its trace: leave out `trace`.")
     run = db.get_run(id, spans=trace)
     if isinstance(reader, auth.ApiCaller):
         may = run and (run["startedByKind"], run["startedBy"]) == ("api_key", reader.name)

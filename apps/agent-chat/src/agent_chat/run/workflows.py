@@ -74,11 +74,12 @@ class StepContext:
 
         A tool that says it failed raises ToolError (agent_chat.gateways). Whether that is about this one call or about
         the service is the step's to say: caught, the step goes on; left alone, it fails the attempt like any error, and
-        so does a gateway that can't be reached. GiveUp when what the run runs as has no credential for the gateway:
-        nobody else's is used instead."""
+        so does a gateway that can't be reached. GiveUp when what the run runs as has no credential for the gateway
+        (nobody else's is used instead), and when that identity is not granted the tool: another attempt can't change
+        either. Each call is sent the step's idempotency key, as `idempotencyKey` in the request's `_meta`."""
         try:
-            return await mcp.call_tool(self.runs_as, name, arguments or {})
-        except NoDataAccess as error:
+            return await mcp.call_tool(self.runs_as, name, arguments or {}, self.idempotency_key)
+        except (NoDataAccess, mcp.NotGranted) as error:
             raise GiveUp(str(error)) from None
 
     async def once(self, item: str, make: Callable[[], Awaitable[Any]]) -> Any:

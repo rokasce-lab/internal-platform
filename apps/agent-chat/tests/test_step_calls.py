@@ -11,6 +11,7 @@ import openai
 import pytest
 from fastapi import Response
 from standins import ERRAND, World
+from conftest import sign_in
 from test_chat import KEY, wait_for
 from test_runs import ROOT, _until, attempts, carry_out, over, restart
 
@@ -179,14 +180,37 @@ def test_a_tool_error_that_the_step_leaves_alone_fails_the_attempt(world: World)
     assert attempts(run) == [("fetch", number, "failed") for number in (1, 2, 3)]
 
 
-def test_a_tool_that_the_gateway_does_not_have_fails_the_call(world: World) -> None:
-    """As this gateway says it. Without arguments, the tool is sent none."""
+def test_a_tool_that_the_identity_is_not_offered_ends_the_step_at_once(world: World) -> None:
+    """The proposal: such a call ends the step with a message that says so, as another attempt is refused too."""
     world.errand["fetch"] = lambda context: context.call_tool("crm_delete_everything")
     run = carry_out(started_by=PROGRAM)
-    assert run["error"] == "fetch: ToolError: Unknown tool: crm_delete_everything"
-    span = spans(run)[0]
-    assert (span["status"], span["input"], span["error"]) == ("error", {}, run["error"].removeprefix("fetch: "))
-    assert gateway_calls(world)[0]["body"]["params"]["arguments"] == {}
+    assert run["status"] == "failed"
+    assert run["error"] == (
+        "fetch: GiveUp: The run's identity is not granted the tool crm_delete_everything: the gateway does not offer it"
+    )
+    assert attempts(run) == [("fetch", 1, "failed")]
+    assert gateway_calls(world) == []  # the call itself is never sent
+    [span] = spans(run)
+    assert (span["status"], span["input"]) == ("error", {})
+    assert span["error"].startswith("NotGranted: The run's identity is not granted the tool crm_delete_everything")
+
+
+def test_every_call_of_a_step_carries_its_idempotency_key(world: World) -> None:
+    """The same key in every attempt at the step, so that a connector can refuse a write it has done; another step's
+    differs."""
+
+    async def fetch(context: StepContext) -> Any:
+        found = await context.call_tool("crm_lookup", {"customer": "acme"})
+        if context.attempt == 1:
+            raise ConnectionError("again")
+        return found
+
+    world.errand |= {"fetch": fetch, "send": lookup("zenith")}
+    run = carry_out(started_by=PROGRAM)
+    assert run["status"] == "succeeded"
+    first, second, send = [call["body"]["params"]["_meta"]["idempotencyKey"] for call in gateway_calls(world)]
+    assert first == second
+    assert send not in (first, "")
 
 
 @pytest.mark.parametrize(
@@ -212,18 +236,20 @@ def test_a_run_without_a_gateway_credential_is_told_so_and_gets_no_other(
     assert spans(run) == []
 
 
-@pytest.mark.parametrize("status", [401, 403, 500])
-def test_a_gateway_refusal_says_its_status_and_not_the_key(world: World, status: int) -> None:
+@pytest.mark.parametrize(("status", "tries"), [(401, 3), (403, 1), (500, 3)])
+def test_a_gateway_refusal_says_its_status_and_not_the_key(world: World, status: int, tries: int) -> None:
     world.gateway_status = status
     world.errand["fetch"] = lookup()
     run = carry_out(started_by=PROGRAM)
     assert run["status"] == "failed"
     assert f"MCP gateway: HTTP {status}: who are you? Bearer [credential]" in run["error"]
     assert ("The platform's credential for the run's identity was not accepted" in run["error"]) == (status == 401)
-    assert len(run["steps"]) == 3  # it may be up again at the next attempt
+    # A 403 refuses the run's identity, which another attempt can't change; the rest may be over by the next one.
+    assert ("GiveUp: The run's identity is not granted the tool crm_lookup" in run["error"]) == (status == 403)
+    assert len(run["steps"]) == tries
     [span] = spans(run)
     assert (span["status"], span["output"]) == ("error", None)
-    assert span["error"] in run["error"]
+    assert span["error"].split(": ", 1)[1] in run["error"]
     assert "mcpk_evals" not in json.dumps(db.get_run(run["id"], spans=True))
 
 
@@ -295,7 +321,7 @@ def test_a_tool_is_called_from_a_step_that_the_runner_runs(world: World) -> None
     assert world.gateway_requests == []
 
 
-def test_a_run_is_read_with_its_trace_by_whoever_may_read_it(
+def test_a_runs_trace_is_read_by_admins_and_not_by_programs(
     visitor: httpx.Client, world: World, monkeypatch: Any
 ) -> None:
     monkeypatch.setenv("API_KEYS", "evals:key-1,other:key-2")
@@ -305,7 +331,15 @@ def test_a_run_is_read_with_its_trace_by_whoever_may_read_it(
 
     plain = visitor.get(f"/api/runs/{id}", headers=KEY).json()
     assert plain["status"] == "succeeded" and all("spans" not in step for step in plain["steps"])
-    traced = visitor.get(f"/api/runs/{id}?trace=true", headers=KEY)
+    assert plain["steps"][0]["output"] == ACME
+    # The spans hold the prompts and the tools' raw results: not for a program, its own run or not.
+    for key in (KEY, {"authorization": "Bearer key-2"}):
+        refused = visitor.get(f"/api/runs/{id}?trace=true", headers=key)
+        assert refused.status_code == 403
+        assert "without its trace" in refused.json()["detail"]
+    assert visitor.get(f"/api/runs/{id}?trace=true").status_code == 401
+
+    traced = sign_in(visitor, "root@example.com").get(f"/api/runs/{id}?trace=true")
     assert traced.status_code == 200
     fetch, send, report = traced.json()["steps"]
     assert [(span["kind"], span["name"], span["output"]["structuredContent"]) for span in fetch["spans"]] == [
@@ -314,8 +348,6 @@ def test_a_run_is_read_with_its_trace_by_whoever_may_read_it(
     assert send["spans"] == report["spans"] == []
     without = {name: value for name, value in fetch.items() if name != "spans"}
     assert without == plain["steps"][0]
-    assert visitor.get(f"/api/runs/{id}?trace=true", headers={"authorization": "Bearer key-2"}).status_code == 404
-    assert visitor.get(f"/api/runs/{id}?trace=true").status_code == 401
 
 
 def test_deleting_a_run_deletes_its_spans(world: World) -> None:

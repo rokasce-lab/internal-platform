@@ -86,8 +86,8 @@ identity, granted only that workflow's tools.
 13. **Whoever started a run reads it for as long as they can come in.** `GET /api/runs/<id>` answers the API key or the
     person that started a run, with the parameters and every step's result, also after the workflow stopped naming
     them, and also when the run ran as a service identity with rights that they don't have themselves. With
-    `?trace=true` they also get what the steps sent to models and tools and what came back, the use case's prompts
-    included. Run ids are random and a key can't list runs, so it needs the id it was
+    `?trace=true` a person also gets what the steps sent to models and tools and what came back, the use case's prompts
+    included. A program is refused that (`403`). Run ids are random and a key can't list runs, so it needs the id it was
     given at the start.
 14. **A workflow run that runs as a person can't call gateway tools.** Only a service identity and a program have a
     gateway credential in a workflow.
