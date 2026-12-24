@@ -16,9 +16,9 @@ from agent_chat.core import db
 from agent_chat.entrypoints import run_api
 from agent_chat.gateways import Completion, complete
 from agent_chat.run import workflows
-from agent_chat.run.workflows import GiveUp, RunsAs, Step, StepContext, Workflow
+from agent_chat.run.workflows import GiveUp, RunsAs, StartedBy, Step, StepContext, Workflow
 
-ROOT = RunsAs("person", "root@example.com", "id-of-root@example.com")
+ROOT = StartedBy("person", "root@example.com", "id-of-root@example.com")  # an admin
 
 
 def over(id: str) -> Any:
@@ -33,23 +33,23 @@ async def _until(done: Callable[[], Any]) -> Any:
     raise AssertionError("it never happened")
 
 
-def carry_out(parameters: dict[str, Any] | None = None, runs_as: RunsAs = ROOT) -> dict[str, Any]:
+def carry_out(parameters: dict[str, Any] | None = None, started_by: StartedBy = ROOT) -> dict[str, Any]:
     """A run of the errand, once it is over."""
 
     async def scenario() -> dict[str, Any]:
-        run, _ = workflows.start("errand", parameters or {}, runs_as, "manual")
+        run, _ = workflows.start("errand", parameters or {}, started_by, "manual")
         return await _until(lambda: over(run["id"]))
 
     return asyncio.run(scenario())
 
 
-def cut_short(world: World, step: str, runs_as: RunsAs = ROOT) -> str:
+def cut_short(world: World, step: str, started_by: StartedBy = ROOT) -> str:
     """The server goes away during this step of a new run. Returns the run's id."""
     usual = world.errand.get(step)
     world.errand[step] = lambda context: asyncio.sleep(60)
 
     async def scenario() -> str:
-        run, _ = workflows.start("errand", {"n": 1}, runs_as, "manual")
+        run, _ = workflows.start("errand", {"n": 1}, started_by, "manual")
         await _until(lambda: world.errand_steps and any(s["name"] == step for s in db.get_run(run["id"])["steps"]))
         return run["id"]  # asyncio.run cancels what is still going on, as the server does when it stops
 
@@ -62,7 +62,7 @@ def cut_short(world: World, step: str, runs_as: RunsAs = ROOT) -> str:
     return id
 
 
-def restart(id: str, may_run: Callable[[RunsAs], bool] = lambda _: True) -> dict[str, Any]:
+def restart(id: str, may_run: Callable[[StartedBy], bool] = lambda _: True) -> dict[str, Any]:
     """A new process, until it is done with the run."""
     db._open.cache_clear()
 
@@ -84,6 +84,7 @@ def test_steps_run_in_order_and_get_earlier_results(world: World) -> None:
     assert (run["status"], run["error"]) == ("succeeded", None)
     assert (run["kind"], run["name"], run["version"], run["trigger"]) == ("workflow", "errand", "1", "manual")
     assert (run["runsAsKind"], run["runsAs"], run["runsAsSubject"]) == ("person", ROOT.name, ROOT.subject)
+    assert (run["startedByKind"], run["startedBy"], run["startedBySubject"]) == ("person", ROOT.name, ROOT.subject)
     assert run["createdAt"] <= run["startedAt"] <= run["endedAt"]
     assert attempts(run) == [("fetch", 1, "succeeded"), ("send", 1, "succeeded"), ("report", 1, "succeeded")]
     assert [step["position"] for step in run["steps"]] == [1, 2, 3]
@@ -92,7 +93,7 @@ def test_steps_run_in_order_and_get_earlier_results(world: World) -> None:
     assert run["steps"][2]["input"] == {"parameters": {"market": "LT"}, "results": before}
 
     report = world.errand_steps[2]
-    assert (report.run_id, report.runs_as) == (run["id"], ROOT)
+    assert (report.run_id, report.runs_as) == (run["id"], RunsAs("person", ROOT.name, ROOT.subject))
     assert (report.parameters, report.results) == ({"market": "LT"}, before)
     assert report.idempotency_key == run["steps"][2]["idempotencyKey"] == f"{run['id']}:report"
 
@@ -240,7 +241,7 @@ def test_a_run_that_cannot_go_on_after_a_restart_fails(world: World, monkeypatch
     id = cut_short(world, "send")
     registered = {"version": {"errand": replace(ERRAND, version="2")}, "gone": {}, "access": {"errand": ERRAND}}
     monkeypatch.setattr(workflows, "_registered", registered[change])
-    run = restart(id, lambda runs_as: runs_as != ROOT)
+    run = restart(id, lambda started_by: started_by != ROOT)
     reasons = {
         "version": "the server restarted with version 2 of the workflow, not 1",
         "gone": "the server restarted, and there is no workflow errand any more",
@@ -251,7 +252,7 @@ def test_a_run_that_cannot_go_on_after_a_restart_fails(world: World, monkeypatch
 
 
 def test_a_program_taken_off_a_workflows_list_is_not_resumed(world: World, monkeypatch: Any) -> None:
-    program = RunsAs("api_key", "evals")
+    program = StartedBy("api_key", "evals")
     listed = {"errand": replace(ERRAND, allowed_api_keys=("evals",))}
     monkeypatch.setattr(workflows, "_registered", listed)
     kept = cut_short(world, "send", program)
@@ -267,17 +268,30 @@ def test_a_program_taken_off_a_workflows_list_is_not_resumed(world: World, monke
 
 
 def test_who_may_still_run(world: World, monkeypatch: Any) -> None:
-    program = RunsAs("api_key", "evals")
-    assert [run_api.may_still_run(who) for who in (ROOT, program)] == [True] * 2
-    assert not run_api.may_still_run(RunsAs("person", "ana@example.com"))  # no admin
+    """Whoever can still come in. Which workflows are theirs to start is the workflow's to say."""
+    program, ana = StartedBy("api_key", "evals"), StartedBy("person", "ana@example.com")
+    assert [run_api.may_still_run(who) for who in (ROOT, program, ana)] == [True] * 3
+    assert (ERRAND.open_to(ROOT), ERRAND.open_to(ana), ERRAND.open_to(program)) == (True, False, False)  # an admin
     monkeypatch.setenv("API_KEYS", "other:key-2")
     monkeypatch.setenv("OIDC_ALLOWED_DOMAIN", "example.org")
-    assert [run_api.may_still_run(who) for who in (ROOT, program)] == [False] * 2
+    assert [run_api.may_still_run(who) for who in (ROOT, program, ana)] == [False] * 3
 
 
-def test_the_same_idempotency_key_gives_the_same_run(world: World) -> None:
+def test_an_admin_who_is_one_no_longer_is_not_resumed(world: World, monkeypatch: Any) -> None:
+    id = cut_short(world, "send")
+    monkeypatch.setenv("ADMIN_EMAILS", "bo@example.com")
+    run = restart(id, run_api.may_still_run)  # root may still sign in
+    assert (run["status"], run["error"]) == (
+        "failed",
+        "the server restarted, and root@example.com may no longer run this workflow",
+    )
+
+
+def test_the_same_idempotency_key_gives_the_same_run(world: World, monkeypatch: Any) -> None:
+    monkeypatch.setenv("ADMIN_EMAILS", "root@example.com,evals")  # a person with the name of an API key
+
     async def scenario() -> None:
-        def start(who: RunsAs, key: str | None, name: str = "errand") -> tuple[str, bool]:
+        def start(who: StartedBy, key: str | None, name: str = "errand") -> tuple[str, bool]:
             run, new = workflows.start(name, {"text": ""}, who, "manual", key)
             return run["id"], new
 
@@ -291,8 +305,8 @@ def test_the_same_idempotency_key_gives_the_same_run(world: World) -> None:
             start(ROOT, None),
             start(ROOT, None),
             start(ROOT, "monday", "word-count"),
-            start(RunsAs("person", "evals"), "monday", "word-count"),
-            start(RunsAs("api_key", "evals"), "monday", "word-count"),
+            start(StartedBy("person", "evals"), "monday", "word-count"),
+            start(StartedBy("api_key", "evals"), "monday", "word-count"),
         ]
         assert all(new for _, new in others)
         assert len({first, *(id for id, _ in others)}) == 7

@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from agent_chat.run.workflows import Step, StepContext, Workflow
+from agent_chat.run.workflows import ServiceIdentity, Step, StepContext, Workflow
 
 _asking: ContextVar[str] = ContextVar("asking", default="")  # the `sub` of the assertion a request came with
 
@@ -120,6 +120,9 @@ ERRAND = Workflow(
     "1",
     (_errand("fetch", backoff_s=0.01), _errand("send", attempts=2, backoff_s=0.01, timeout_s=0.3), _errand("report")),
 )
+# What the errand runs as in the tests that give it a service identity, and that account's key at the gateway.
+ERRAND_SERVICE = ServiceIdentity("errand-runner", "ERRAND_GATEWAY_KEY")
+ERRAND_KEY = "mcpk_errand"
 app = FastAPI(lifespan=lambda _: gateway.session_manager.run())
 
 

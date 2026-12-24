@@ -24,9 +24,9 @@ from test_runs import _until, attempts, over, restart
 
 from agent_chat.core import db
 from agent_chat.run import use_cases, workflows
-from agent_chat.run.workflows import RunsAs
+from agent_chat.run.workflows import StartedBy
 
-EVALS = RunsAs("api_key", "evals")
+EVALS = StartedBy("api_key", "evals")
 START = "/api/workflows/partnerships-news/runs"
 
 ACME = {"id": "c-1", "name": "Acme Pay", "aliases": ["Acme"], "domain": "acmepay.example"}
@@ -764,4 +764,4 @@ def test_the_setting_names_the_api_keys(news: ModuleType, monkeypatch: pytest.Mo
     assert not news.pipeline.workflow().open_to(EVALS)
     monkeypatch.setenv("PARTNERSHIPS_NEWS_API_KEYS", "Master-List, evals,,")
     assert news.pipeline.workflow().allowed_api_keys == ("master-list", "evals")
-    assert news.pipeline.workflow().open_to(RunsAs("api_key", "master-list"))
+    assert news.pipeline.workflow().open_to(StartedBy("api_key", "master-list"))

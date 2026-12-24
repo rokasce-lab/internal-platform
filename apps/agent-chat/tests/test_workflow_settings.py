@@ -15,7 +15,7 @@ from test_runs import ROOT, _until, over, restart
 
 from agent_chat.core import db
 from agent_chat.run import Settings, Step, StepContext, Workflow, workflows  # workflows: the runner's own module
-from agent_chat.run.workflows import RunsAs
+from agent_chat.run.workflows import StartedBy
 
 
 class Knobs(BaseModel):
@@ -60,9 +60,9 @@ def version(file: Path) -> str:
     return f"sha256:{hashlib.sha256(file.read_bytes()).hexdigest()}"
 
 
-def carry_out(runs_as: RunsAs = ROOT) -> dict[str, Any]:
+def carry_out(started_by: StartedBy = ROOT) -> dict[str, Any]:
     async def scenario() -> dict[str, Any]:
-        run, _ = workflows.start("tuned", {}, runs_as, "manual")
+        run, _ = workflows.start("tuned", {}, started_by, "manual")
         return await _until(lambda: over(run["id"]))
 
     return asyncio.run(scenario())

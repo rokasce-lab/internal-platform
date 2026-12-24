@@ -70,7 +70,7 @@ def sign_in_emails() -> set[str]:
 
 
 def inventory_readers() -> set[str]:
-    """The people who may read the inventory of agents (inventory.py) without being admins."""
+    """The people who may read the lists of agents and workflows (inventory.py) without being admins."""
     return {email.lower() for email in names("INVENTORY_READERS")}
 
 

@@ -92,11 +92,11 @@ apps/agent-chat/src/agent_chat/
 | **`entrypoints/`** | |
 | `chat.py` | asking a question: the page's stream and the tool API |
 | `run_api.py` | reading and deleting the records of runs, starting a workflow |
-| `sign_in.py`, `conversations.py`, `admin.py`, `pages.py` | signing in and out; conversations and traces; the list of agents and the prompts, for admins; the pages' files |
+| `sign_in.py`, `conversations.py`, `admin.py`, `pages.py` | signing in and out; conversations and traces; the lists of agents and workflows and the prompts, for admins; the pages' files |
 | **`identity/`** | |
 | `oidc.py`, `auth.py` | sign-in at the OpenID Connect provider; the session cookie and programs' API keys |
 | `delegation.py` | the signed assertion that names the person to the MCP gateway |
-| `credentials.py` | which gateway key whoever asks gets |
+| `credentials.py` | who started a run and what it runs as; which gateway key whoever asks, or whatever a run runs as, gets |
 | **`run/`** | |
 | `agents.py` | one turn: the orchestrator calling the domain agents and the external one |
 | `loop.py` | one agent run: model call, tool calls, repeat |
@@ -104,7 +104,7 @@ apps/agent-chat/src/agent_chat/
 | `workflows.py` | fixed jobs of several steps, resumed after a restart; a step can keep its parts one by one |
 | `use_cases.py` | imports the use cases in [`use_cases/`](use_cases/README.md) when the server starts |
 | `manifests.py` | loads and checks the agents' files in [`agents/`](agents): default prompts, gateway accounts, allowed tools |
-| `inventory.py` | the list of every agent, for admins and `INVENTORY_READERS` at `/api/agents` |
+| `inventory.py` | the lists of every agent and every workflow, for admins and `INVENTORY_READERS` at `/api/agents` and `/api/workflows` |
 | `definitions.py` | the orchestrator's default prompt |
 | `prompts.py` | the prompts as admins edited them at `/admin/prompts`, with versions |
 | **`context/`** | |
@@ -127,7 +127,9 @@ apps/agent-chat/src/agent_chat/
 - **Traces:** every turn is stored with its full contents and shown at `/debug`: people see their own, `ADMIN_EMAILS` see all. Only its owner can ask in a conversation. They [join to the gateway's usage log](docs/operations.md#joining-a-trace-to-the-gateways-usage-log) by request id.
 - **Agents:** one reviewed file each in [`agents/`](agents). A mistake in one, or a missing key, stops the server at startup. See [agents](docs/agents.md).
   - *Migrating:* the `MCP_TOOL_PREFIX_*` variables are gone. If an environment set another prefix, [move it into the agent's file](docs/agents.md#migrating-from-mcp_tool_prefix_) before deploying.
-- **Runs:** every chat turn and workflow run is recorded with who it ran as, how it ended and what it used. Workflow runs also have their steps, and go on after a restart. See [runs and workflows](docs/architecture.md#runs-and-workflows).
+- **Runs:** every chat turn and workflow run is recorded with who started it, what it ran as, how it ended and what it used. Workflow runs also have their steps, and go on after a restart. See [runs and workflows](docs/architecture.md#runs-and-workflows).
+  - *Service identities:* a workflow can declare its own account at the MCP gateway. Its runs then run as that, whoever started them; a workflow without one runs as its starter. A workflow can also name the people who may start it. `GET /api/workflows` lists every workflow for admins and `INVENTORY_READERS`. See [runs](docs/identity.md#runs).
+  - *Migrating:* nothing to do by hand. The first start adds the columns that say who started a run to the table of runs, and fills them in for the runs that are there. See [storage](docs/architecture.md#storage).
 - **Use cases:** a project's workflows live in their own folder in [`use_cases/`](use_cases/README.md), which the server imports at startup. The first is [partnerships news](use_cases/partnerships_news/README.md): a program hands over companies and reads back the news events worth the partnerships team's time. [Adding a use case](docs/adding-a-use-case.md) uses it as the example.
   - *For programs:* an API key can now read the runs it started, with their results (`GET /api/runs/<id>`).
 - **Prompts:** admins edit them at `/admin/prompts`, with versions. See [prompt versions](docs/architecture.md#prompt-versions).

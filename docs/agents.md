@@ -104,6 +104,22 @@ What it doesn't say:
   them, as `gatewayTools`.
 - **That the owners agree.** `owner_team` and `data_classes` are what the file says; nothing checks them.
 
+### Workflows
+
+`GET /api/workflows` lists every registered workflow as JSON, in the order of their names, for the same people. What a
+workflow is, and what a service identity is, is in [runs and workflows](architecture.md#runs-and-workflows) and
+[identity](identity.md#runs).
+
+| Field | Meaning |
+|---|---|
+| `name`, `version` | as the workflow was registered |
+| `steps` | the names of its steps, in order |
+| `serviceIdentity` | what every run of it runs as: the service identity's `name`, and the `variable` its gateway key is in. `null` without one: a run then runs as whoever started it |
+| `mayStart` | who may start it: `admins` is always `true`, `peopleCount` is how many people it names and `apiKeys` the names of the API keys it names. For admins only, `people` has those people's emails |
+
+It has names of variables, never values. It doesn't say which tools the gateway grants a service identity: that is set
+at the gateway.
+
 ## Migrating from `MCP_TOOL_PREFIX_*`
 
 `MCP_TOOL_PREFIX_FINANCE` and `MCP_TOOL_PREFIX_NORDSEC_BASE` are gone, and the server ignores them. The reviewed file

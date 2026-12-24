@@ -86,7 +86,7 @@ From the platform, only what these three packages name in their `__all__`, impor
 
 | Package | For | Offers today |
 |---|---|---|
-| `agent_chat.run` | defining and registering workflows, and declaring their settings files | `Workflow`, `Step`, `StepContext`, `GiveUp`, `RunsAs`, `Settings`, `register` |
+| `agent_chat.run` | defining and registering workflows, and declaring their settings files | `Workflow`, `Step`, `StepContext`, `GiveUp`, `RunsAs`, `ServiceIdentity`, `Settings`, `register` |
 | `agent_chat.gateways` | calling a model or a gateway tool | `complete`, `Completion`: one plain model call, with the platform's key. No gateway tools yet |
 | `agent_chat.connectors` | clients for systems reached directly | nothing yet |
 
@@ -102,7 +102,11 @@ on, listed in [`pyproject.toml`](../apps/agent-chat/pyproject.toml).
 ## Good to know
 
 - **A use case runs inside the server, with all of its rights.** It is reviewed like the platform's own code. A step
-  is told who its run is for (`context.runs_as`); nothing limits what its code can reach.
+  is told what its run runs as (`context.runs_as`); nothing limits what its code can reach.
+- **A run runs as whoever started it, or as the workflow's service identity.** A workflow that declares one
+  (`service_identity=ServiceIdentity(name, variable)`) has its own account at the MCP gateway, and every run of it runs
+  as that. The run's record says who started it either way. See
+  [adding a use case](../docs/adding-a-use-case.md#4-decide-who-may-start-it-and-what-it-runs-as).
 - **Names:** the folder's name is a Python package name, so lower-case letters, digits and `_`. A folder called `data`
   is ignored by git and left out of the image.
 - **Agents are not found here yet.** A use case's agent definitions are meant to live in its folder too, but the server

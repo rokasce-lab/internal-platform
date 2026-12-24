@@ -105,7 +105,7 @@ upwards: `core` imports no layer, and only `main.py` imports `entrypoints`.
 | `context` | the business context: the pass-through to business-context-service, route included, and the reader of a workflow's settings, which checks them and gives them a version | `core`, `identity` |
 | `gateways` | the clients of the MCP gateway and of the model gateway (nexos.ai: models and the agents hosted there), and the one plain model call that a workflow's step makes (`complete`) | `core`, `identity` |
 | `connectors` | clients for systems reached directly, not through a gateway. [None yet](../apps/agent-chat/src/agent_chat/connectors/README.md) | `core`, `identity` |
-| `identity` | who is asking and as whom the platform acts: sign-in, sessions, the allowlists, API keys, the token naming a person, the gateway key for whoever asks | `core` |
+| `identity` | who is asking and as whom the platform acts: sign-in, sessions, the allowlists, API keys, the token naming a person, who started a run and what it runs as, a workflow's service identity, the gateway key for whoever asks or whatever a run runs as | `core` |
 | `core` | what every layer uses: settings, the database, traces, the format of stored and streamed messages | no layer |
 
 Each folder's `__init__.py` says the same. [`test_layers.py`](../apps/agent-chat/tests/test_layers.py) imports each
@@ -130,7 +130,7 @@ The layers came from one flat package. Functions kept their names; the modules t
 | `main.py` | `main.py` | the app: security headers, startup and shutdown, the routers |
 | | `entrypoints/sign_in.py` | `/api/login`, its callback, `/api/logout` |
 | | `entrypoints/conversations.py` | `/api/conversations` and their traces |
-| | `entrypoints/admin.py` | `/api/agents`, `/api/prompts` |
+| | `entrypoints/admin.py` | `/api/agents`, `/api/prompts`, and since then `/api/workflows` |
 | | `entrypoints/pages.py` | `/login` and the pages' files (`UI_DIR`) |
 | `chat.py` | `entrypoints/chat.py` | the web chat's stream and the tool API |
 | `run_api.py` | `entrypoints/run_api.py` | reading and deleting runs, starting a workflow |
@@ -185,12 +185,13 @@ conversation belongs to the API key and not to a person.
 page of business-context-service. For the last one the server passes `/business-context/api/v1/...` on to that service
 and says who is asking; the service decides what they may do.
 
-**The list of agents.** `GET /api/agents` answers admins and `INVENTORY_READERS` with the orchestrator and every
-loaded agent, as JSON: see [the inventory](agents.md#the-inventory).
+**The lists of agents and workflows.** `GET /api/agents` answers admins and `INVENTORY_READERS` with the orchestrator
+and every loaded agent, as JSON, and `GET /api/workflows` with every registered workflow: see
+[the inventory](agents.md#the-inventory).
 
-**Workflows.** `POST /api/workflows/<name>/runs` starts a fixed job of several steps, for an admin or a program that the
-workflow names, and `GET /api/runs/<id>` gives the program its run back with every step's result: see
-[Runs and workflows](#runs-and-workflows). No page uses it yet.
+**Workflows.** `POST /api/workflows/<name>/runs` starts a fixed job of several steps, for an admin, or a person or
+program that the workflow names, and `GET /api/runs/<id>` gives whoever started the run its record back with every
+step's result: see [Runs and workflows](#runs-and-workflows). No page uses it yet.
 
 ## One chat turn
 
@@ -274,18 +275,22 @@ Requests to the gateway carry the id of their span, so a trace can be joined to 
 ## Runs and workflows
 
 A **run** is one piece of work that the platform did for someone: a chat turn, or a workflow. Both are rows of the same
-table, `runs`, which says who it ran as, what started it, how it ended, when, and what it used.
+table, `runs`, which says who started it, what it ran as, how it was started, how it ended, when, and what it used.
 
 | | Chat turn | Workflow run |
 |---|---|---|
 | `kind`, `name` | `chat`, `orchestrator` | `workflow`, the workflow's name |
 | `version` | empty: the trace has the version of each prompt | the workflow's |
-| `trigger` | `chat` for the page, `api` for the tool API | `manual` for an admin, `api` for a program |
+| `trigger` | `chat` for the page, `api` for the tool API | `manual` for a person, `api` for a program |
+| `started_by` | whoever asked | the person or program that started it |
+| `runs_as` | the same | the same, or the workflow's service identity if it declares one |
 | Details | its trace, by `turn_id`. The run has the same id as the turn | its rows in `steps` |
 | `context` | empty | the settings it was given: name, version and values of each source |
 | After a restart | failed | resumed |
 
-`runs_as_kind` is `person` or `api_key`, and `runs_as` the email or the key's name.
+`started_by_kind` is `person` or `api_key`, and `started_by` the email or the key's name. `runs_as_kind` and `runs_as`
+say the same, except for a workflow with a service identity: then they are `service` and its name. Who may read a run
+goes by who started it. See [identity](identity.md#runs).
 
 A chat turn is recorded as a run, but not run by the workflow runner. Its tokens are the sum of its model calls
 and its calls to the apps data agent.
@@ -300,8 +305,14 @@ the tests. The server itself has no workflows. Each comes from a [use case](../u
 `use_cases/` that the server imports when it starts, and that passes its workflows to `register`. The first one is
 `partnerships-news`: see [adding a use case](adding-a-use-case.md).
 
-An admin may start any workflow. A program may start only those that have its key's name in `allowed_api_keys`, which is
-in lower case and empty unless the workflow says otherwise.
+An admin may start any workflow. A program may start only those that have its key's name in `allowed_api_keys`, and a
+person who is no admin only those that have their email in `allowed_people`. Both are empty unless the workflow says
+otherwise, and the keys' names are in lower case.
+
+A workflow can declare a `service_identity`: a name, and the name of the environment variable with its gateway key.
+Its runs then run as that, whoever started them. Without one, a run runs as whoever started it. A service identity
+whose variable is not set, or that isn't the workflow's alone, stops the server when the workflow is registered: see
+[identity](identity.md#runs).
 
 ```mermaid
 stateDiagram-v2
@@ -326,7 +337,8 @@ stateDiagram-v2
   fails the step without another attempt. The same limit goes for the parameters. A step's recorded input is only for
   reading, so one over the limit is left out.
 - **Starting twice is safe with an idempotency key.** The same caller, workflow and key give the run that exists
-  already, also when it has failed or the parameters differ. Without a key, every request starts a new run.
+  already, also when it has failed or the parameters differ. Without a key, every request starts a new run. Every
+  caller has its own keys, also when all runs of the workflow run as one service identity.
 - **A step calls a model with `complete`** from `agent_chat.gateways`: one call with the platform's key, without tools,
   stream or trace. The step adds the tokens to the run with `context.add_usage`.
 - **A step gets the workflow's settings** as `context.settings[name]`: the run's copy, checked again for each
@@ -387,8 +399,10 @@ attempt. What the step did with `context.once` before it was cut short is not do
 A run fails instead of going on when:
 
 - its workflow is gone, or has another version than the one that started the run
-- whoever it runs as could no longer start it: a person who is no longer an admin or allowed to sign in, a removed
-  API key, or one that the workflow no longer names
+- whoever started it could no longer start it: a person who is no longer allowed to sign in, or who is no longer an
+  admin or named by the workflow; a removed API key, or one that the workflow no longer names
+- it runs as a service identity that its workflow no longer declares, or whose key is no longer set. A run goes on as
+  what its record says it runs as, or not at all
 - the same step was cut short 3 times, as it may be what brings the server down
 - the run has no copy of a source of settings that the workflow declares, or its copy fails the schema
 
@@ -396,9 +410,10 @@ A run fails instead of going on when:
 
 | Request | For | Answer |
 |---|---|---|
-| `GET /api/runs?kind=&status=` | signed-in people: their own runs; admins: everyone's | the newest 200, without parameters, context and steps |
-| `GET /api/runs/<id>` | the same, and programs: the runs that ran as their API key | the run with its parameters, the settings it was given (`context`), and every attempt at its steps, with each step's result; else `404` |
-| `POST /api/workflows/<name>/runs` | admins, from the platform's own pages; programs whose API key the workflow names | `202` with `runId` and `status`; `200` for a run that exists already; `400` for parameters that are too large; `404` for a workflow that doesn't exist or that the program may not start |
+| `GET /api/runs?kind=&status=` | signed-in people: the runs they started; admins: everyone's | the newest 200, without parameters, context and steps |
+| `GET /api/runs/<id>` | the same, and programs: the runs that their API key started | the run with its parameters, the settings it was given (`context`), and every attempt at its steps, with each step's result; else `404` |
+| `POST /api/workflows/<name>/runs` | admins and the people the workflow names, from the platform's own pages; programs whose API key the workflow names | `202` with `runId` and `status`; `200` for a run that exists already; `400` for parameters that are too large; `404` for a workflow that doesn't exist or that the caller may not start |
+| `GET /api/workflows` | admins and `INVENTORY_READERS` | every registered workflow: its version and steps, what it runs as, and who may start it. See [the inventory](agents.md#the-inventory) |
 | `DELETE /api/runs/<id>` | admins, from the platform's own pages | `200` once the workflow run and its steps are deleted; `409` while it is queued or running; `404` for a chat turn's run, which is deleted with its conversation |
 
 ```
@@ -408,8 +423,8 @@ Authorization: Bearer <key from API_KEYS>
 ```
 
 A program reads a run that it started with `GET /api/runs/<id>` and the same API key: how far it is, and when it has
-succeeded, the result, which is the `output` of its last step. It can't list runs, and gets `404` for a run that ran as
-anyone else. A worked example is in
+succeeded, the result, which is the `output` of its last step. It can't list runs, and gets `404` for a run that
+anyone else started. A worked example is in
 [the first use case's README](../use_cases/partnerships_news/README.md#reading-the-results-from-another-app).
 
 ## Prompt versions
@@ -422,8 +437,26 @@ Changing a default reaches only prompts that have no saved version.
 
 ## Storage
 
-One SQLite file, `agent-chat.sqlite` in `DATA_DIR`. The tables are created at startup if they are missing, and so is a
-column added since (`runs.context`); there is no migration tool.
+One SQLite file, `agent-chat.sqlite` in `DATA_DIR`. The tables are created at startup if they are missing; there is no
+migration tool.
+
+**Columns added later.** A table that an earlier version made is not created again, so a new column is added to it at
+startup. So far these are columns of `runs`: `context`, which is `[]` for the rows from before it, and
+`started_by_kind`, `started_by` and `started_by_subject`
+([`db.py`](../apps/agent-chat/src/agent_chat/core/db.py), `_add_started_by`). Each of those three is added with
+`ALTER TABLE runs ADD COLUMN` if it is missing, and then filled from `runs_as*` for the rows that have none: until
+then a run ran as whoever started it. No other column of a row changes, and no row is lost. Every statement can be
+repeated, so a start that was cut short is finished by the next one.
+
+The three columns may be empty in the schema, though every row has them once the server has started. So the version
+before can still write to the table after a rollback, and its rows are filled in at the next start. That version
+doesn't know runs that run as a service identity: it fails an unfinished one instead of resuming it.
+
+The table still keeps idempotency keys apart by `runs_as*`, from when that was the starter, as SQLite can't change a
+table's constraint without the table being rebuilt. Every starter of a workflow with a service identity has the same
+`runs_as`, so for those runs `idempotency_key` has the starter in it: `["api_key", "evals", "monday"]`. A repeated
+request is looked up by who started the run, under both forms of the key. So it also finds a run from before the
+workflow gained or lost its service identity.
 
 ```mermaid
 erDiagram
@@ -473,12 +506,15 @@ erDiagram
     text name
     text version
     text trigger "chat, api, manual"
-    text runs_as_kind "person, api_key"
+    text runs_as_kind "person, api_key, service"
     text runs_as "email or name"
     text runs_as_subject "a person's id at the provider"
+    text started_by_kind "person, api_key"
+    text started_by "email or name"
+    text started_by_subject "a person's id at the provider"
     text parameters "JSON"
     text context "JSON: the settings it was given"
-    text idempotency_key "the caller's"
+    text idempotency_key "the starter's"
     text turn_id FK
     text status "queued, running, succeeded, failed, cancelled"
     text error

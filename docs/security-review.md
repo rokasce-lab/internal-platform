@@ -12,15 +12,23 @@ and [agents.md](agents.md).
 | Naming the person to the gateway | not possible | optional signed token per person, **off by default** | `identity/delegation.py` |
 | Tracing gateway calls | no shared id | `X-Request-Id` on every gateway request | `gateways/mcp.py` |
 | What the agents are | defined in the code | one reviewed file each in `agents/`, checked at startup | `run/manifests.py` |
-| Record of runs | only traces of chat turns | every turn and workflow run, with who it ran as | `core/db.py`, `run/workflows.py`, `entrypoints/run_api.py` |
+| Record of runs | only traces of chat turns | every turn and workflow run, with who started it and what it ran as | `core/db.py`, `run/workflows.py`, `entrypoints/run_api.py` |
+| What a workflow runs as | whoever started it | its own service identity if it declares one, with its own gateway key; else whoever started it | `identity/credentials.py`, `run/workflows.py` |
+| Who may start a workflow | admins, and the programs it names | also the people it names | `run/workflows.py`, `entrypoints/run_api.py` |
 
-## The list of agents
+## The lists of agents and workflows
 
 `GET /api/agents` lists the orchestrator and every agent the running server has loaded: its owner team, purpose, model,
 tools (by prefix and backend), data classes, entry points, the credential the gateway gets, and whether an admin's prompt
 is used instead of the file's. It has no secrets. Admins can read it, and so can the people in `INVENTORY_READERS`, who
 get no other admin right: put reviewers there. The fields, and what the list can't tell, are in
 [agents.md](agents.md#the-inventory).
+
+`GET /api/workflows`, for the same people, lists every registered workflow: its version and steps, who may start it
+(the people's emails for admins only, how many there are for the others), and the service identity that its runs run
+as, with the variable its key is in. A workflow without one runs as whoever starts it. This list has no secrets either.
+Check it against the accounts that the gateway's owners issued: one for each workflow with a service
+identity, granted only that workflow's tools.
 
 ## What the design trusts
 
@@ -66,13 +74,24 @@ get no other admin right: put reviewers there. The fields, and what the list can
     inventory shows that a saved version is in effect, and `/admin/prompts` who saved it.
 11. **Owner teams aren't filled in yet,** and the data classes were written from the agents' descriptions. Their owners
     should confirm both.
-12. **Any admin can start any workflow.** Only programs are limited per workflow: an API key can start, and have resumed,
-    just the workflows that name it in `allowed_api_keys`, which is empty by default.
-13. **A program reads its runs for as long as it has its key.** `GET /api/runs/<id>` answers the API key that a run ran
-    as, with the parameters and every step's result, also after the workflow stopped naming the key. Run ids are random
-    and a key can't list runs, so it needs the id it was given at the start.
+12. **Any admin can start any workflow.** Everyone else is limited per workflow: a program can start, and have resumed,
+    just the workflows that name its API key in `allowed_api_keys`, and a person who is no admin just those that name
+    their email in `allowed_people`. Both are empty by default.
+13. **Whoever started a run reads it for as long as they can come in.** `GET /api/runs/<id>` answers the API key or the
+    person that started a run, with the parameters and every step's result, also after the workflow stopped naming
+    them, and also when the run ran as a service identity with rights that they don't have themselves. Run ids are
+    random and a key can't list runs, so it needs the id it was given at the start.
 14. **A workflow step's model calls have no trace.** Only the run's token counts say that they were made. What the
     step stored as its result is in the run.
+15. **A service identity's key is not protected from other use cases.** A key for each workflow limits what the workflow
+    can do at the gateway and names it in the gateway's log. Every use case's code runs in the server's process, which
+    holds all of the keys, so one use case could read another's. Review is what prevents it.
+16. **Starting a workflow with a service identity lends its rights.** Whoever may start it gets work done, and reads
+    results, with the service identity's rights at the gateway, not their own. Name in `allowed_people` and
+    `allowed_api_keys` only those who may see what the workflow returns.
+17. **Nothing sends a service identity's key yet.** The platform chooses the key for a run, and a workflow's steps have
+    no gateway tool call so far. What the gateway grants each service identity is the gateway's owners' to set up and
+    has not been checked.
 
 ## Checked only against stand-ins
 
@@ -97,13 +116,16 @@ systems accept it.
 | Can a session be forged or outlive the allowlist? | `identity/auth.py`: `_kept`, `current_user` | `test_sign_in.py` |
 | Can another site make a change with someone's cookie? | `identity/auth.py`: `own_pages_only` | `test_sign_in.py` |
 | Can someone reach another person's conversation? | `entrypoints/conversations.py`: `_visible`; `entrypoints/chat.py`: `chat`, `_run_of` | `test_sign_in.py`, `test_chat.py` |
-| Can someone read another person's or program's run, or start a workflow without the right to? | `entrypoints/run_api.py`: `read_run`, `_reader`, `_starter`; `run/workflows.py`: `open_to` | `test_runs.py`, `test_partnerships_news.py` |
+| Can someone read another person's or program's run, or start a workflow without the right to? | `entrypoints/run_api.py`: `read_run`, `_reader`, `_starter`; `run/workflows.py`: `open_to` | `test_runs.py`, `test_workflow_identity.py`, `test_partnerships_news.py` |
+| What does a workflow's run run as, and can it become something else? | `run/workflows.py`: `Workflow.runs_as`, `start`, `resume_unfinished`, `_no_longer_runs_as` | `test_workflow_identity.py` |
+| Can a workflow run with another's key, an agent's, or none? | `run/workflows.py`: `register`; `identity/credentials.py`: `ServiceIdentity`, `_gateway_key` | `test_workflow_identity.py` |
 | Who can delete a run? | `entrypoints/run_api.py`: `delete_run` | `test_runs.py` |
-| Does a run go on after its owner lost access? | `entrypoints/run_api.py`: `may_still_run`; `run/workflows.py`: `open_to` | `test_runs.py` |
-| Which credential goes to the gateway? | `gateways/mcp.py`: `_gateway`; `identity/credentials.py`: `_gateway_key` | `test_chat.py`, `test_delegation.py` |
+| Does a run go on after its starter lost access? | `entrypoints/run_api.py`: `may_still_run`; `run/workflows.py`: `open_to` | `test_runs.py`, `test_workflow_identity.py` |
+| Which credential goes to the gateway? | `gateways/mcp.py`: `_gateway`; `identity/credentials.py`: `_gateway_key` | `test_chat.py`, `test_delegation.py`, `test_workflow_identity.py` |
 | What does the per-person token say? | `identity/delegation.py`: `_mint` | `test_delegation.py` |
 | Can a bad or unreviewed agent be loaded? | `run/manifests.py`: `_load`, `_read` | `test_manifests.py` |
-| Who sees the list of agents, and does it hide secrets? | `entrypoints/admin.py`: `_inventory_reader`; `run/inventory.py` | `test_manifests.py` |
+| Who sees the lists of agents and workflows, and do they hide secrets? | `entrypoints/admin.py`: `_inventory_reader`; `run/inventory.py` | `test_manifests.py`, `test_workflow_identity.py` |
+| Are the stored runs kept when the table gets its new columns? | `core/db.py`: `_add_started_by` | `test_workflow_identity.py` |
 | Can a credential leak into a trace? | `gateways/mcp.py`: `_say_status` | `test_chat.py`, `test_delegation.py` |
 
 The code is in [`apps/agent-chat/src/agent_chat`](../apps/agent-chat/src/agent_chat), one folder per

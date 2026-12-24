@@ -1,10 +1,11 @@
-"""What Security reviews: the orchestrator and every loaded agent, what each may reach and as whom. Names environment
-variables, never their values."""
+"""What Security reviews: the orchestrator and every loaded agent, what each may reach and as whom; and every registered
+workflow, what it runs as and who may start it. Names environment variables, never their values."""
 
 from typing import Any, get_args
 
 from ..core import settings
 from . import manifests, prompts
+from . import workflows as runner
 from .manifests import Agent, DomainAgent, EntryPoint
 
 
@@ -75,3 +76,27 @@ def _credential(agent: Agent, entry_point: EntryPoint) -> dict[str, str | None]:
     if settings.names_the_person():
         return {"mode": "person-assertion", "variable": "MCP_ASSERTION_KEY"}
     return {"mode": "service-key", "variable": agent.gateway.key_env}
+
+
+def workflows(with_people: bool) -> list[dict[str, Any]]:
+    """Every registered workflow, in the order of their names. The emails of the people who may start one only
+    `with_people` (for admins): anyone else gets how many there are."""
+    return [_workflow(workflow, with_people) for workflow in runner.registered()]
+
+
+def _workflow(workflow: runner.Workflow, with_people: bool) -> dict[str, Any]:
+    people = sorted({email.lower() for email in workflow.allowed_people})
+    service = workflow.service_identity
+    return {
+        "name": workflow.name,
+        "version": workflow.version,
+        "steps": [step.name for step in workflow.steps],
+        # What every run of it runs as, and the variable that has its gateway key. None: a run runs as its starter.
+        "serviceIdentity": {"name": service.name, "variable": service.key_env} if service else None,
+        "mayStart": {
+            "admins": True,  # any of them, any workflow
+            "peopleCount": len(people),
+            "apiKeys": sorted(workflow.allowed_api_keys),
+        }
+        | ({"people": people} if with_people else {}),
+    }

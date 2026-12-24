@@ -19,7 +19,7 @@ runs, copy [`.env.example`](../apps/agent-chat/.env.example) to `.env.local`.
 |---|---|---|---|---|
 | `SESSION_SECRET` | signs the session and sign-in cookies | required | **yes** | output of `openssl rand -base64 32` |
 | `ADMIN_EMAILS` | people who see every conversation, trace and run, edit prompts, start workflows and delete their runs. They must be allowed to sign in too | none | no | `ana@example.com,bo@example.com` |
-| `INVENTORY_READERS` | people who may also read the [list of agents](agents.md#the-inventory), without any other admin right. They must be allowed to sign in too | none: admins only | no | `sam@example.com` |
+| `INVENTORY_READERS` | people who may also read the [lists of agents and workflows](agents.md#the-inventory), without any other admin right. They must be allowed to sign in too | none: admins only | no | `sam@example.com` |
 | `API_KEYS` | the keys of programs, `name:key`, for the tool API, for starting the workflows that name the key and for reading the runs the key started | none: every program is refused | **yes** | `evals:<long random string>` |
 | `API_GATEWAY_KEYS` | the gateway key of each program, by its name in `API_KEYS` | none: programs get no data | **yes** | `evals:mcpk_...` |
 | `APP_URL` | the app's public address, used in the tool API's `traceUrl` and `pollUrl` | `https://internal-platform.internal.example` | no | `http://localhost:3000` |
@@ -45,6 +45,10 @@ list. Values that decide what its workflow delivers, such as a score to keep, ar
 
 None of them is a secret, and all are empty by default: no program can then start the workflow, and a run that an
 admin starts fails in its first step, because no search model is chosen.
+
+A workflow that declares a [service identity](identity.md#runs) names one more variable of its use case's: the one with
+that identity's gateway key. It is a **secret**, it is the workflow's alone, and the server doesn't start while it is
+empty. No use case in the repo declares one yet. `GET /api/workflows` lists the variable of each that does.
 
 ## Sign-in
 

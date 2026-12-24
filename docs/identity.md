@@ -8,6 +8,11 @@ There are two kinds of asker:
 - **A person**, signed in at the OpenID Connect provider, using the pages.
 - **A program**, known by the name of its API key, using the tool API or starting workflows.
 
+Nobody asks as the third kind of identity. It is only what a workflow's runs run as:
+
+- **A service identity**, one for each workflow that declares one: that workflow's own account at the MCP gateway. See
+  [runs](#runs).
+
 ## Who the gateway sees
 
 | Asker | Mode | What the gateway gets | Who the gateway sees |
@@ -17,8 +22,11 @@ There are two kinds of asker:
 | Program, tool API | either | the program's key, from `API_GATEWAY_KEYS` | the program's service account |
 | Program without a key in `API_GATEWAY_KEYS` | either | nothing: no call is made | nobody |
 | Person, through the apps data agent | either | whatever nexos.ai sends; the platform isn't involved | the hosted agent's own nexos.ai identity |
+| Workflow run with a service identity | either | the service identity's key, from the variable its workflow names | the workflow's service account, whoever started the run |
 
-The mode is `MCP_GATEWAY_CREDENTIAL`. In every case the platform's own trace records who asked.
+The mode is `MCP_GATEWAY_CREDENTIAL`. The platform's own trace of a chat turn records who asked, and a workflow
+run's record who started it. The last row is what the platform chooses for such a run: a workflow's steps have no
+gateway tool call yet ([key per workflow](#key-per-workflow)).
 
 ## Signing in
 
@@ -130,19 +138,57 @@ conversations, and someone given a former colleague's address would see that col
 
 ## Runs
 
-Every chat turn and workflow run is recorded with who it ran as: a person (email and `sub`), or a program (its key's
-name).
+Every chat turn and workflow run is recorded with two things: who or what **started** it, and what it **runs as**,
+which is whose rights it has. A person is recorded with email and `sub`, a program with its key's name, and a service
+identity with its name.
 
-| | The person it ran as | An admin | A program | Anyone else |
+| Run | Started by | Runs as |
+|---|---|---|
+| Chat turn on the page | the person who asked | the same person |
+| Tool API turn | the program | the same program |
+| Workflow without a service identity | the person or program that started it | the same |
+| Workflow with a service identity | the person or program that started it | the service identity, whoever started it |
+
+Who started a run decides who may read it:
+
+| | The person who started it | An admin | A program | Anyone else |
 |---|---|---|---|---|
-| Read a run | yes | yes | only one that ran as its key, else `404`. It can't list runs (`401`) | no (`404`) |
-| Start a workflow | only if an admin | yes | only one that names its key, else `404` | no (`404`) |
+| Read a run | yes | yes | only one that its key started, else `404`. It can't list runs (`401`) | no (`404`) |
+| Start a workflow | an admin: any. Anyone else: only one that names their email, else `404` | yes | only one that names its key, else `404` | no (`404`) |
 | Delete a workflow run that is over | only if an admin | yes | no (`403`) | no (`404`) |
 
-A workflow runs as whoever started it, and its steps are told who that is. Like conversations, runs go by email. When a
-restart interrupts a workflow run, it is resumed only if whoever it runs as could still start it. So taking an API key
-out of `API_KEYS` and restarting also ends that program's workflow runs. So does taking its name off the workflow's
-`allowed_api_keys`, for the runs of that workflow.
+**Who may start a workflow.** An admin may start any. A workflow names everyone else who may: people by email in
+`allowed_people`, programs by their key's name in `allowed_api_keys`. Both are empty unless the workflow says
+otherwise. A person starts one from the platform's own pages, like any other change.
+
+**Service identities.** A workflow can declare a service identity where it is registered: a name, and the name of the
+environment variable that has its gateway key. Every run of that workflow then runs as the service identity, whoever
+started it, and its steps are told so (`context.runs_as`). The run still records who started it.
+
+There is one per workflow, so that the gateway can grant each workflow only its own tools, and so that the gateway's
+log names the workflow. A job that nobody starts by hand then doesn't run with one person's rights, and doesn't stop
+when that person leaves. A workflow without a service identity runs as whoever started it.
+
+The server doesn't start when a workflow's service identity can't be used:
+
+- its variable is not set
+- another workflow declares the same variable, or a service identity of the same name
+- its variable is an agent's `gateway.key_env`
+
+The error names the workflow, the service identity and the variable, never a key. A key for each workflow limits what
+that workflow can do at the gateway, and makes its calls traceable. It doesn't protect one use case's key from another
+use case's code: all of them run in the server's process, which holds every key. Review does that.
+
+**After a restart.** A workflow run that a restart interrupted goes on as what its record says it runs as, never as
+something else. It is resumed only if:
+
+- whoever started it could still start it. So taking an API key out of `API_KEYS` and restarting also ends the workflow
+  runs that the program started. So does taking its name off the workflow's `allowed_api_keys`, or a person's email off
+  `allowed_people`, for the runs of that workflow
+- for a run that runs as a service identity: the workflow still declares that service identity, and its variable is
+  set
+
+Otherwise the run fails, and its error says which of these it was. Like conversations, runs go by email.
 
 ## Gateway credentials
 
@@ -227,6 +273,23 @@ The header has `kid`, the id of the signing key. The algorithm is ES256.
 - **Wrong settings fail closed.** With a missing or unusable signing setting, the agent fails before calling the gateway.
 - **The email and `sub` come from sign-in**, so they can be up to 12 hours old.
 
+### Key per workflow
+
+For a workflow's run, the key is chosen by what the run runs as
+([`credentials.py`](../apps/agent-chat/src/agent_chat/identity/credentials.py), `_gateway_key`):
+
+| The run runs as | Key |
+|---|---|
+| a service identity | its own, from the variable its workflow names. Never an agent's or a program's |
+| a program | the program's, from `API_GATEWAY_KEYS`, as in its tool API turns |
+| a person | none: the call is refused. A workflow can't name a person to the gateway yet, and an agent's key is everyone's. Such a workflow needs a service identity to reach the gateway |
+
+When there is no key, the step fails with an error that names the variable. No other key is tried. The key goes to the
+gateway only: not to the run's record, a log or an error message.
+
+A workflow's steps can't call a gateway tool through the platform yet. This choice is what such a call will be sent
+with.
+
 ### Key per program
 
 ```mermaid
@@ -256,8 +319,8 @@ still answered.
 | ask questions, as its own service account | act for a person: there is no field for one |
 | continue its own conversations | read or continue anyone else's |
 | poll its own questions | stop a run, list or delete conversations |
-| start a workflow that names its key, as itself | list runs, or read anyone else's |
-| read a run that ran as its key, with its steps' results | delete the record of a run, its own included |
+| start a workflow that names its key. The run runs as the program, or as the workflow's service identity | list runs, or read anyone else's |
+| read a run that it started, with its steps' results | delete the record of a run, its own included |
 | | use the apps data agent, which can't carry the program's identity |
 | | read traces, edit prompts or reach business context |
 
@@ -267,6 +330,10 @@ An API key is a fixed secret with no expiry. To revoke it, take it out of `API_K
 
 For the default mode and for programs: accept a service account key as a bearer credential, and limit what each account
 can reach.
+
+For a workflow's service identity: the same, with one account for each workflow, granted only that workflow's tools.
+The gateway's owners issue the account and its key; the platform only reads the key from the variable that the workflow
+names.
 
 For `person-assertion`, the gateway must also:
 
