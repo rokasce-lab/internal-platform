@@ -504,7 +504,8 @@ the moments at which the expression is due. It starts a run for the newest one.
 - **After downtime, only the newest missed slot runs, and it is marked late,** however old it is. How far the scheduler
   has looked is stored for each workflow (the table `schedules`), so a starting server knows which slots the last one
   never saw. It starts one run, for the newest of them, and records the ones before it as missed. A run is `late` when
-  it starts more than a minute after its slot, for whatever reason.
+  it starts more than a minute after its slot, for whatever reason, or when its slot was first skipped by a schedule
+  that was off.
 - **A schedule that is new starts with its next slot.** Nothing is made up for from before the server first saw it.
   The same goes for a workflow that lost its schedule and got one again.
 - **A slot is skipped while the workflow's last scheduled run is still going.** So a schedule never overlaps itself.

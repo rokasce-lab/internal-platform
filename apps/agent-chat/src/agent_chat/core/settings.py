@@ -76,7 +76,8 @@ def inventory_readers() -> set[str]:
 
 def scheduler_on() -> bool:
     """Whether this process starts the runs of the workflows that have a schedule (run/scheduler.py). Off for a local
-    run that should start nothing by itself, and for every process but one where several share a database."""
+    run that should start nothing by itself, and for every instance beyond the first: nothing locks a slot
+    between them."""
     match optional("SCHEDULER", "on"):
         case "on":
             return True

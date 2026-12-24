@@ -136,6 +136,7 @@ systems accept it.
 | Can someone read another person's or program's run, or start a workflow without the right to? | `entrypoints/run_api.py`: `read_run`, `_reader`, `_starter`; `run/workflows.py`: `open_to` | `test_runs.py`, `test_workflow_identity.py`, `test_partnerships_news.py` |
 | What does a workflow's run run as, and can it become something else? | `run/workflows.py`: `Workflow.runs_as`, `record`, `resume_unfinished`, `_no_longer_runs_as` | `test_workflow_identity.py` |
 | Can a workflow run with another's key, an agent's, or none? | `run/workflows.py`: `register`; `identity/credentials.py`: `ServiceIdentity`, `_gateway_key` | `test_workflow_identity.py` |
+| Who can switch a schedule, and can anything but the scheduler start a run as one? | `entrypoints/admin.py`: `switch_schedule`; `run/workflows.py`: `open_to`; `run/scheduler.py` | `test_schedules.py` |
 | Who can delete a run? | `entrypoints/run_api.py`: `delete_run` | `test_runs.py` |
 | Does a run go on after its starter lost access? | `entrypoints/run_api.py`: `may_still_run`; `run/workflows.py`: `open_to` | `test_runs.py`, `test_workflow_identity.py` |
 | Which credential goes to the gateway? | `gateways/mcp.py`: `_gateway`, `call_tool`; `identity/credentials.py`: `_gateway_key` | `test_chat.py`, `test_delegation.py`, `test_step_calls.py`, `test_workflow_identity.py` |

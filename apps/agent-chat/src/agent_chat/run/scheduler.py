@@ -9,7 +9,8 @@ gives the run that is there.
 
 What became of every slot is kept in the database (`schedule_slots`), together with the run if it got one:
 
-- `started`, or `started_late` when that was more than LATE_AFTER_S after the slot;
+- `started`, or `started_late` when that was more than LATE_AFTER_S after the slot, or after the slot was skipped by a
+  schedule that was off;
 - `skipped_overlap`: an earlier scheduled run of the workflow was still going;
 - `skipped_off`: the workflow's schedule was switched off;
 - `missed`: nobody looked in time, and a newer slot had come due since.

@@ -1,5 +1,5 @@
-"""For admins: the lists of agents and of workflows that Security reviews, each schedule with its switch and what became of
-its slots, and the prompts edited at /admin/prompts."""
+"""For admins: the lists of agents and of workflows that Security reviews, each schedule with its switch and what became
+of its slots, and the prompts edited at /admin/prompts."""
 
 from typing import Any
 

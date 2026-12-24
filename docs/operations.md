@@ -213,7 +213,8 @@ When the server starts, its log has a line for each workflow run it resumes, and
 doesn't.
 
 The runs that a [schedule](architecture.md#schedules) started are at `/api/runs?trigger=schedule`, for admins. Each
-has `scheduledFor`, the slot it is for, and `late`, which is `true` when it started more than a minute after that.
+has `scheduledFor`, the slot it is for, and `late`, whether it started
+[late](architecture.md#schedules).
 What became of every slot, also of those that got no run, is at `/api/workflows/<name>/schedule`, for admins: see
 [what became of each slot](architecture.md#what-became-of-each-slot). The log has a warning for each late run, each slot
 that was skipped because the last run was still going, and each gap of slots that got no run. Nobody is told when a

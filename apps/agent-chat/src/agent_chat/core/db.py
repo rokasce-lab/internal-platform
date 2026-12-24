@@ -74,8 +74,9 @@ CREATE INDEX IF NOT EXISTS prompt_versions_key ON prompt_versions(key, id);
 # table, as they were added to tables that had rows (_add_started_by); every row has them once the database is open.
 # scheduled_for and late are only those of a run that a schedule started: the slot it is for, and whether it was
 # started late (1) or not (0).
-# schedule_slots has a row for each slot. Only the slots that were missed one after the other share a row: it is under
-# the last of them, with the first in first_slot, and count is empty when they were too many to be counted.
+# schedule_slots has a row for each slot. Only the older slots of a gap, missed or skipped while the schedule was off,
+# share a row: it is under the last of them, with the first in first_slot, and count is empty when they were too many
+# to be counted.
 RUNS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
