@@ -69,6 +69,8 @@ CREATE INDEX IF NOT EXISTS prompt_versions_key ON prompt_versions(key, id);
 """
 
 # In SQL that Postgres takes as well, for a later move: BIGINT for times (its INTEGER is too small), no rowid.
+# Who started a run (started_by*) is apart from what it runs as (runs_as*). The three columns can be empty in the
+# table, as they were added to tables that had rows (_add_started_by); every row has them once the database is open.
 RUNS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
@@ -79,6 +81,9 @@ CREATE TABLE IF NOT EXISTS runs (
   runs_as_kind TEXT NOT NULL,
   runs_as TEXT NOT NULL,
   runs_as_subject TEXT,
+  started_by_kind TEXT,
+  started_by TEXT,
+  started_by_subject TEXT,
   parameters TEXT NOT NULL DEFAULT '{}',
   context TEXT NOT NULL DEFAULT '[]',
   idempotency_key TEXT,
@@ -133,6 +138,7 @@ def _open(data_dir: str) -> sqlite3.Connection:
     # Columns added since a table was first made, which CREATE TABLE IF NOT EXISTS leaves out.
     if "context" not in {column["name"] for column in db.execute("PRAGMA table_info(runs)")}:
         db.execute("ALTER TABLE runs ADD COLUMN context TEXT NOT NULL DEFAULT '[]'")
+    _add_started_by(db)
     # Turns run in memory (runs.py): any still "running" now died with the last process.
     for table in ("turns", "spans"):
         ended = f"UPDATE {table} SET status = 'error', error = ?, ended_at = ? WHERE status = 'running'"
@@ -143,6 +149,26 @@ def _open(data_dir: str) -> sqlite3.Connection:
     ended = "UPDATE steps SET status = 'interrupted', error = ?, ended_at = ? WHERE status = 'running'"
     db.execute(ended, ("the server restarted during this step", now()))
     return db
+
+
+STARTED_BY = ("started_by_kind", "started_by", "started_by_subject")
+
+
+def _add_started_by(db: sqlite3.Connection) -> None:
+    """There is no migration tool, and CREATE TABLE IF NOT EXISTS leaves a table from an earlier version as it is. So
+    the columns that say who started a run are added to such a table here, and filled in: until they existed a run ran
+    as whoever started it. No row is rewritten otherwise, and every statement can be repeated, so a start that was cut
+    short is finished by the next one. That also fills in the rows of an earlier version that ran again in between,
+    which can still write to the table, as the columns may be empty."""
+    there = {column["name"] for column in db.execute("PRAGMA table_info(runs)")}
+    for column in STARTED_BY:
+        if column not in there:
+            db.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")
+    db.execute(
+        """UPDATE runs SET started_by_kind = runs_as_kind, started_by = runs_as, started_by_subject = runs_as_subject
+           WHERE started_by IS NULL"""
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS runs_started_by ON runs(started_by, created_at)")
 
 
 def _run(sql: str, *values: Any) -> list[dict[str, Any]]:
@@ -213,6 +239,7 @@ def insert_turn(
     """With its run, which has the same id and is deleted with it."""
     at = now()
     program = source == "api"
+    who = ("api_key" if program else "person", owner.removeprefix("api:") if program else owner, subject)
     with _together():
         _run(
             """INSERT INTO turns (id, conversation_id, owner, source, question, status, started_at)
@@ -220,11 +247,10 @@ def insert_turn(
             *(id, conversation_id, owner, source, question, at),
         )
         _run(
-            """INSERT INTO runs (id, kind, name, trigger, runs_as_kind, runs_as, runs_as_subject, turn_id, status,
-                 created_at, started_at)
-               VALUES (?, 'chat', 'orchestrator', ?, ?, ?, ?, ?, 'running', ?, ?)""",
-            *(id, "api" if program else "chat", "api_key" if program else "person"),
-            *(owner.removeprefix("api:") if program else owner, subject, id, at, at),
+            """INSERT INTO runs (id, kind, name, trigger, runs_as_kind, runs_as, runs_as_subject, started_by_kind,
+                 started_by, started_by_subject, turn_id, status, created_at, started_at)
+               VALUES (?, 'chat', 'orchestrator', ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)""",
+            *(id, "api" if program else "chat", *who, *who, id, at, at),  # a turn runs as whoever asked
         )
 
 
@@ -310,7 +336,8 @@ def list_prompt_versions(key: str) -> list[dict[str, Any]]:
 # Runs: one row per chat turn and per workflow run; steps are those of workflow runs, one row per attempt.
 
 _RUN = """runs.id, runs.kind, runs.name, runs.version, runs.trigger, runs.runs_as_kind AS "runsAsKind",
-  runs.runs_as AS "runsAs", runs.runs_as_subject AS "runsAsSubject", runs.status, runs.error,
+  runs.runs_as AS "runsAs", runs.runs_as_subject AS "runsAsSubject", runs.started_by_kind AS "startedByKind",
+  runs.started_by AS "startedBy", runs.started_by_subject AS "startedBySubject", runs.status, runs.error,
   runs.input_tokens AS "inputTokens", runs.output_tokens AS "outputTokens",
   runs.created_at AS "createdAt", runs.started_at AS "startedAt", runs.ended_at AS "endedAt",
   turns.conversation_id AS "conversationId", runs.turn_id AS "turnId"
@@ -321,26 +348,35 @@ def create_workflow_run(
     name: str,
     version: str,
     trigger: str,
-    runs_as: tuple[str, str, str | None],
+    started_by: tuple[str, str, str | None],
     parameters: str,
     idempotency_key: str | None,
+    runs_as: tuple[str, str, str | None] | None = None,
     context: str = "[]",
 ) -> tuple[str, bool]:
-    """The run's id, and whether it is new: the same caller's idempotency key gives the run it was first used for.
-    `context` is the settings the run is given, as JSON: `[{name, version, values}]`."""
-    kind, who, subject = runs_as
+    """The run's id, and whether it is new: the same starter's idempotency key gives the run it was first used for.
+    Each of the two is a kind, a name and a person's id at the provider. Without `runs_as`, the run runs as its
+    starter. `context` is the settings the run is given, as JSON: `[{name, version, values}]`."""
+    runs_as = runs_as or started_by
+    kind, who, _ = runs_as
+    key = idempotency_key
+    if key is not None and runs_as[:2] != started_by[:2]:
+        # The table keeps keys apart by what a run runs as, from when that was its starter, and SQLite can't change a
+        # table's constraint. Every starter of a workflow with a service identity has that one, so their keys are kept
+        # apart here: with the starter in what is stored.
+        key = json.dumps([*started_by[:2], key])
     added = _run(
-        """INSERT INTO runs (id, kind, name, version, trigger, runs_as_kind, runs_as, runs_as_subject, parameters,
-             context, idempotency_key, status, created_at)
-           VALUES (?, 'workflow', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
+        """INSERT INTO runs (id, kind, name, version, trigger, runs_as_kind, runs_as, runs_as_subject, started_by_kind,
+             started_by, started_by_subject, parameters, context, idempotency_key, status, created_at)
+           VALUES (?, 'workflow', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
            ON CONFLICT (name, runs_as_kind, runs_as, idempotency_key) DO NOTHING RETURNING id""",
-        *(str(uuid4()), name, version, trigger, kind, who, subject, parameters, context, idempotency_key, now()),
+        *(str(uuid4()), name, version, trigger, *runs_as, *started_by, parameters, context, key, now()),
     )
     if added:
         return added[0]["id"], True
     [found] = _run(
         "SELECT id FROM runs WHERE name = ? AND runs_as_kind = ? AND runs_as = ? AND idempotency_key = ?",
-        *(name, kind, who, idempotency_key),
+        *(name, kind, who, key),
     )
     return found["id"], False
 
@@ -362,10 +398,10 @@ def add_usage(run_id: str, input_tokens: int, output_tokens: int) -> None:
 
 
 def list_runs(kind: str | None = None, status: str | None = None, person: str | None = None) -> list[dict[str, Any]]:
-    """The newest first, without their parameters; with a person's email, only those that ran as them."""
-    wanted = {"runs.kind": kind, "runs.status": status, "runs.runs_as": person}
+    """The newest first, without their parameters; with a person's email, only those that they started."""
+    wanted = {"runs.kind": kind, "runs.status": status, "runs.started_by": person}
     if person is not None:
-        wanted["runs.runs_as_kind"] = "person"
+        wanted["runs.started_by_kind"] = "person"
     given = {column: value for column, value in wanted.items() if value is not None}
     where = " AND ".join(f"{column} = ?" for column in given) or "1 = 1"
     return _run(

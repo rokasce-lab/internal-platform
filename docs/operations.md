@@ -97,6 +97,12 @@ Everything was tested against stand-ins only. Go through this in a test environm
 - [ ] The usage log's `request_id` is the id of a span in the trace.
 - [ ] A turn of over 15 seconds survives the proxy: the page reconnects and the answer completes.
 
+**Workflows with a service identity**
+- [ ] `/api/workflows`, opened by an admin or one of `INVENTORY_READERS`, lists the workflows you expect, each with its
+      own service identity and variable.
+- [ ] At the gateway, each of those accounts is granted only its workflow's tools.
+- [ ] A run's record, at `/api/runs/<id>`, says who started it (`startedBy`) and names the service identity (`runsAs`).
+
 **Tool API**
 - [ ] Every name in `API_KEYS` has its own key in `API_GATEWAY_KEYS`.
 - [ ] A call with each key works, and the gateway's log shows that program's service account.
@@ -171,13 +177,17 @@ example, and `/api/runs/<id>` for one run with its steps. Or on the server:
 
 ```bash
 python -m sqlite3 /data/agent-chat.sqlite "
-  SELECT r.name, r.runs_as, s.name, s.attempt, s.status, s.error
+  SELECT r.name, r.started_by, r.runs_as, s.name, s.attempt, s.status, s.error
   FROM runs r JOIN steps s ON s.run_id = r.id
   WHERE r.id = '<run id>' ORDER BY s.position, s.attempt"
 ```
 
 When the server starts, its log has a line for each workflow run it resumes, and one with the reason for each it
 doesn't.
+
+The first start of a version that records who started a run adds three columns to the table of runs and fills them in
+for the rows that are there. Nothing has to be done by hand, and no row is lost: see
+[storage](architecture.md#storage).
 
 ## Everyday tasks
 
@@ -186,7 +196,10 @@ doesn't.
 | See why a turn failed | `/debug`, then the conversation. Admins see everyone's. |
 | Delete someone's data | Delete their conversations, which also deletes the traces and the turns' runs. There is no bulk delete. Workflow runs are deleted one by one: see below. |
 | Delete a workflow run | As an admin, once it is over: `DELETE /api/runs/<id>`, which takes its steps along. There is no page for it yet; in the browser's console on one of the platform's pages: `await fetch('/api/runs/<id>', { method: 'DELETE' })`. Its idempotency key can then start a new run. |
-| Start a workflow | `POST /api/workflows/<name>/runs` with an API key that the workflow names in `allowed_api_keys`, then `GET /api/runs/<id>` with the same key for the result: see [endpoints](architecture.md#endpoints). |
+| Start a workflow | `POST /api/workflows/<name>/runs` with an API key that the workflow names in `allowed_api_keys`, then `GET /api/runs/<id>` with the same key for the result: see [endpoints](architecture.md#endpoints). An admin, or a person the workflow names in `allowed_people`, starts one from the platform's own pages: there is no page for it yet, so in the browser's console, `await fetch('/api/workflows/<name>/runs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })`. |
+| Give a workflow a service identity | Have the gateway's owners issue an account for the workflow, with only its tools. Declare the identity in the use case, set the variable it names to the account's key, and deploy: see [adding a use case](adding-a-use-case.md#4-decide-who-may-start-it-and-what-it-runs-as). |
+| List every workflow, with what it runs as and who may start it | `GET /api/workflows` as an admin or one of `INVENTORY_READERS`: see [the inventory](agents.md#workflows). |
+| The server doesn't start: "The service identity ... of the workflow ..." | The message says what is wrong: its variable is not set, or another workflow or an agent has the same variable or name. See [identity](identity.md#runs). |
 | Let a program start the partnerships news | Add its key's name to `PARTNERSHIPS_NEWS_API_KEYS` and restart: see [the use case's settings](../use_cases/partnerships_news/README.md#settings). |
 | Sign everyone out | Change `SESSION_SECRET` and restart. |
 | Add a program to the tool API | Give it a gateway service account, then add its name to both `API_KEYS` and `API_GATEWAY_KEYS`. |

@@ -1,4 +1,4 @@
-"""For admins: the list of agents that Security reviews, and the prompts edited at /admin/prompts."""
+"""For admins: the lists of agents and of workflows that Security reviews, and the prompts edited at /admin/prompts."""
 
 from typing import Any
 
@@ -23,6 +23,11 @@ async def _inventory_reader(user: auth.SignedIn) -> None:
 @router.get("/api/agents", dependencies=[Depends(_inventory_reader)])
 async def list_agents() -> list[dict[str, Any]]:
     return inventory.listing()
+
+
+@router.get("/api/workflows", dependencies=[Depends(_inventory_reader)])
+async def list_workflows() -> list[dict[str, Any]]:
+    return inventory.workflows()
 
 
 class PromptChange(BaseModel):

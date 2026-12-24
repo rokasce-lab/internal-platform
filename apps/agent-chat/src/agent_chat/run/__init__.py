@@ -10,6 +10,6 @@ What is named here is all that a use case imports from this package (use_cases/R
 """
 
 from ..context.workflow_settings import Settings
-from .workflows import GiveUp, RunsAs, Step, StepContext, Workflow, register
+from .workflows import GiveUp, RunsAs, ServiceIdentity, Step, StepContext, Workflow, register
 
-__all__ = ["GiveUp", "RunsAs", "Settings", "Step", "StepContext", "Workflow", "register"]
+__all__ = ["GiveUp", "RunsAs", "ServiceIdentity", "Settings", "Step", "StepContext", "Workflow", "register"]

@@ -11,9 +11,12 @@ stored as it is done, so that only what is left is done again (StepContext.once)
 A workflow can declare settings: files in its use case's folder, checked when it is registered and copied onto every run
 with their version. Its steps get that copy, in every attempt and after a restart (context/workflow_settings.py).
 
+A run records who started it and what it runs as. They are the same unless the workflow declares a service identity:
+then every run of it runs as that, whoever started it (docs/identity.md).
+
 There is no workflow engine behind this. The rest of the app uses only Workflow, Step, StepContext, GiveUp, RunsAs,
-UnknownWorkflow, register, start and resume_unfinished, which is what a durable-execution library would have to provide
-in its place.
+StartedBy, ServiceIdentity, UnknownWorkflow, register, registered, start and resume_unfinished, which is what a
+durable-execution library would have to provide in its place.
 """
 
 import asyncio
@@ -25,10 +28,13 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from ..context.workflow_settings import Loaded, Settings, SettingsError, load
-from ..core import db
+from ..core import db, settings
 from ..core.messages import clean
 from ..core.tracer import error_text
-from . import runs
+from ..identity import auth
+from ..identity.credentials import RunsAs, ServiceIdentity, StartedBy
+from . import manifests, runs
+from .manifests import DomainAgent
 
 log = logging.getLogger("uvicorn.error")
 
@@ -43,15 +49,6 @@ NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 class GiveUp(Exception):
     """Raised by a step that would only fail again: the run fails without another attempt."""
-
-
-@dataclass(frozen=True)
-class RunsAs:
-    """Whose rights a run has."""
-
-    kind: Literal["person", "api_key"]
-    name: str  # the person's email, or the API key's name in API_KEYS
-    subject: str | None = None  # the sign-in provider's id for the person
 
 
 @dataclass(frozen=True)
@@ -99,6 +96,8 @@ class Workflow:
     steps: tuple[Step, ...]
     allowed_api_keys: tuple[str, ...] = ()  # their names in lower case: the programs that may start it
     settings: tuple[Settings, ...] = ()  # files in the use case's folder, checked when it is registered
+    allowed_people: tuple[str, ...] = ()  # their emails: the people who may start it without being admins
+    service_identity: ServiceIdentity | None = None  # what its runs run as, whoever starts them. None: as the starter
 
     def __post_init__(self) -> None:
         if not NAME.fullmatch(self.name) or not self.steps:
@@ -108,9 +107,18 @@ class Workflow:
         if len({source.name for source in self.settings}) < len(self.settings):
             raise ValueError(f"Workflow {self.name} has two settings with the same name.")
 
-    def open_to(self, runs_as: RunsAs) -> bool:
-        """Any person here is an admin: run_api.py lets nobody else start one, or have theirs resumed."""
-        return runs_as.kind == "person" or runs_as.name in self.allowed_api_keys
+    def open_to(self, started_by: StartedBy) -> bool:
+        """Whether they may start it, and have a run that they started resumed: an admin any workflow, another person
+        or a program only one that names them."""
+        if started_by.kind == "person":
+            return auth.is_admin(started_by.name) or started_by.name in {email.lower() for email in self.allowed_people}
+        return started_by.name in self.allowed_api_keys
+
+    def runs_as(self, started_by: StartedBy) -> RunsAs:
+        """What a run that they start runs as."""
+        if service := self.service_identity:
+            return RunsAs("service", service.name, key_env=service.key_env)
+        return RunsAs(started_by.kind, started_by.name, started_by.subject)
 
 
 class UnknownWorkflow(LookupError):
@@ -124,9 +132,21 @@ _loaded: dict[str, tuple[Loaded, ...]] = {}
 
 def register(workflow: Workflow) -> None:
     """Before the server starts, so that its interrupted runs can be resumed. Reads and checks the workflow's settings:
-    a file that is missing, or a value its schema refuses, stops the server and says which file and field."""
+    a file that is missing, or a value its schema refuses, stops the server and says which file and field. So does what
+    is wrong with its service identity: a key that isn't set, or one that isn't the workflow's alone."""
     if _registered.get(workflow.name, workflow) is not workflow:
         raise ValueError(f"There are two workflows called {workflow.name}.")
+    if (service := workflow.service_identity) and workflow.name not in _registered:
+        mine = f"The service identity {service.name} of the workflow {workflow.name}"
+        others = [other.service_identity for other in _registered.values() if other.service_identity]
+        if service.name in {other.name for other in others}:
+            raise ValueError(f"{mine} is another workflow's too: each workflow needs its own.")
+        if service.key_env in {other.key_env for other in others}:
+            raise ValueError(f"{mine} names {service.key_env}, as another workflow does: no two share a gateway key.")
+        if service.key_env in {a.gateway.key_env for a in manifests.agents() if isinstance(a, DomainAgent)}:
+            raise ValueError(f"{mine} names {service.key_env}, which is an agent's: no two share a gateway key.")
+        if not settings.optional(service.key_env):
+            raise ValueError(f"{mine} has no gateway key: the environment variable {service.key_env} is not set.")
     try:
         loaded = tuple(load(source) for source in workflow.settings)
     except SettingsError as error:
@@ -136,26 +156,34 @@ def register(workflow: Workflow) -> None:
     _registered[workflow.name], _loaded[workflow.name] = workflow, loaded
 
 
+def registered() -> list[Workflow]:
+    """In the order of their names."""
+    return sorted(_registered.values(), key=lambda workflow: workflow.name)
+
+
 def start(
     name: str,
     parameters: dict[str, Any],
-    runs_as: RunsAs,
+    started_by: StartedBy,
     trigger: Literal["api", "manual"],
     idempotency_key: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
-    """Returns the run, which goes on in the background, and whether it is new: with an idempotency key this caller has
-    used for this workflow before, it is the run from then, whatever the parameters."""
+    """Returns the run, which goes on in the background, and whether it is new: with an idempotency key this starter has
+    used for this workflow before, it is the run from then, whatever the parameters. The run runs as the workflow's
+    service identity if it declares one, else as its starter; who started it is recorded either way."""
     workflow = _registered.get(name)
-    if not workflow or not workflow.open_to(runs_as):
+    if not workflow or not workflow.open_to(started_by):
         raise UnknownWorkflow(name)
+    runs_as = workflow.runs_as(started_by)
     id, new = db.create_workflow_run(
         name=workflow.name,
         version=workflow.version,
         trigger=trigger,
-        runs_as=(runs_as.kind, runs_as.name, runs_as.subject),
+        started_by=(started_by.kind, started_by.name, started_by.subject),
         parameters=_as_json(parameters, "The parameters"),
         context=json.dumps([source.record() for source in _loaded.get(workflow.name, ())]),
         idempotency_key=idempotency_key,
+        runs_as=(runs_as.kind, runs_as.name, runs_as.subject),
     )
     if new:
         runs.in_background(_carry_out(workflow, id))
@@ -164,23 +192,40 @@ def start(
     return run, new
 
 
-def resume_unfinished(may_run: Callable[[RunsAs], bool]) -> None:
-    """When the server starts: goes on with the runs that the last process left. `may_run` says whether whoever a run is
-    for still may, as access is taken away by changing a setting and restarting."""
+def resume_unfinished(may_run: Callable[[StartedBy], bool]) -> None:
+    """When the server starts: goes on with the runs that the last process left, each as what its record says it runs
+    as. `may_run` says whether whoever started a run still has the access they started it with, as access is taken away
+    by changing a setting and restarting."""
     for run in db.unfinished_workflow_runs():
-        workflow, runs_as = _registered.get(run["name"]), _runs_as(run)
+        workflow = _registered.get(run["name"])
+        started_by = StartedBy(run["startedByKind"], run["startedBy"], run["startedBySubject"])
         if not workflow:
             problem = f"the server restarted, and there is no workflow {run['name']} any more"
         elif workflow.version != run["version"]:
             problem = f"the server restarted with version {workflow.version} of the workflow, not {run['version']}"
-        elif not workflow.open_to(runs_as) or not may_run(runs_as):
-            problem = f"the server restarted, and {runs_as.name} may no longer run this workflow"
+        elif not workflow.open_to(started_by) or not may_run(started_by):
+            problem = f"the server restarted, and {started_by.name} may no longer run this workflow"
+        elif gone := _no_longer_runs_as(workflow, run):
+            problem = f"the server restarted, and {gone}"
         else:
             log.info("Resuming run %s of %s", run["id"], run["name"])
             runs.in_background(_carry_out(workflow, run["id"]))
             continue
         log.warning("Not resuming run %s: %s", run["id"], problem)
         db.finish_run(run["id"], "failed", problem)
+
+
+def _no_longer_runs_as(workflow: Workflow, run: dict[str, Any]) -> str | None:
+    """Why the run can't go on as the service identity that its record names, if it runs as one: it never goes on as
+    something else."""
+    if run["runsAsKind"] != "service":
+        return None
+    service = workflow.service_identity
+    if not service or service.name != run["runsAs"]:
+        return f"the workflow no longer has the service identity {run['runsAs']}"
+    if not settings.optional(service.key_env):
+        return f"the service identity {service.name} has no gateway key any more ({service.key_env})"
+    return None
 
 
 class _StepFailed(Exception):
@@ -195,8 +240,9 @@ async def _carry_out(workflow: Workflow, run_id: str) -> None:
         assert run
         _settings(workflow, run)  # before any step: a copy that the workflow can no longer read fails the run
         results: dict[str, str] = {}
+        runs_as = _runs_as(workflow, run)
         for position, step in enumerate(workflow.steps, 1):
-            results[step.name] = await _do(step, position, run, results, lambda: _settings(workflow, run))
+            results[step.name] = await _do(step, position, run, runs_as, results, lambda: _settings(workflow, run))
     except _StepFailed as failure:
         db.finish_run(run_id, "failed", str(failure))
     except Exception as error:  # not a step's, so this module's or the database's
@@ -207,7 +253,12 @@ async def _carry_out(workflow: Workflow, run_id: str) -> None:
 
 
 async def _do(
-    step: Step, position: int, run: dict[str, Any], results: dict[str, str], settings: Callable[[], dict[str, Any]]
+    step: Step,
+    position: int,
+    run: dict[str, Any],
+    runs_as: RunsAs,
+    results: dict[str, str],
+    checked_settings: Callable[[], dict[str, Any]],
 ) -> str:
     """The step's result as JSON: from an earlier process if it succeeded there, else by running it."""
     earlier = [attempt for attempt in run["steps"] if attempt["name"] == step.name]
@@ -224,12 +275,12 @@ async def _do(
         if failures:
             await asyncio.sleep(step.backoff_s * 2 ** (len(failures) - 1))
         number += 1
-        checked = settings()
+        checked = checked_settings()
         id = db.insert_step(run["id"], step.name, position, number, key, _capped(given))
         # Decoded for each attempt, as are the settings: what a step changes in them reaches neither the next attempt
         # nor the next step, just as after a restart.
         context = StepContext(
-            run["id"], _runs_as(run), **json.loads(given), idempotency_key=key, attempt=number, settings=checked
+            run["id"], runs_as, **json.loads(given), idempotency_key=key, attempt=number, settings=checked
         )
         limit = asyncio.timeout(step.timeout_s)
         try:
@@ -267,8 +318,12 @@ def _settings(workflow: Workflow, run: dict[str, Any]) -> dict[str, Any]:
     return checked
 
 
-def _runs_as(run: dict[str, Any]) -> RunsAs:
-    return RunsAs(run["runsAsKind"], run["runsAs"], run["runsAsSubject"])
+def _runs_as(workflow: Workflow, run: dict[str, Any]) -> RunsAs:
+    """As the run's record says. For a service identity, with where the workflow says its key is: the record has only
+    its name."""
+    service = workflow.service_identity
+    declared = service and (run["runsAsKind"], run["runsAs"]) == ("service", service.name)
+    return RunsAs(run["runsAsKind"], run["runsAs"], run["runsAsSubject"], service.key_env if declared else None)
 
 
 def _object(members: dict[str, str]) -> str:

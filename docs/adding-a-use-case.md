@@ -107,11 +107,11 @@ register(workflow())
 The server imports the folder when it starts, which registers the workflow. Its name is shared by all use cases. Change
 `version` whenever the steps change, or what they hand each other: a run is only resumed by the version that started it.
 
-### 4. Decide who may start it
+### 4. Decide who may start it, and what it runs as
 
-An admin can start any workflow. A program can only when the workflow names its API key in `allowed_api_keys`. Take the
-names from a setting of your own, empty by default, so that giving a program access is a change of configuration and not
-of code:
+An admin can start any workflow. A program can only when the workflow names its API key in `allowed_api_keys`, and a
+person who is no admin only when it names their email in `allowed_people`. Take the names from a setting of your own,
+empty by default, so that giving a program access is a change of configuration and not of code:
 
 ```python
 # use_cases/partnerships_news/config.py, shortened
@@ -122,6 +122,29 @@ def allowed_api_keys() -> tuple[str, ...]:
 
 The names are those of the keys in the platform's `API_KEYS`, in lower case. The setting is read when the server
 starts.
+
+A run runs as whoever started it, unless the workflow declares a service identity. Declare one when the workflow is to
+reach the MCP gateway, or to run without anyone starting it by hand: every run then runs as it, whoever started it, with
+that identity's rights at the gateway and nobody else's. The news workflow reaches no gateway tool and has none. This is
+how one is declared:
+
+```python
+from agent_chat.run import ServiceIdentity, Step, Workflow
+
+Workflow(
+    "lead-generation",
+    "1",
+    (Step("fetch", fetch), Step("send", send)),
+    allowed_people=("ana@example.com",),
+    service_identity=ServiceIdentity("lead-generation", "LEAD_GENERATION_GATEWAY_KEY"),
+)
+```
+
+The second value is the name of an environment variable of your use case, never the key. Ask the gateway's owners for
+an account for the workflow, granted only the tools it needs, and put its key in that variable. Each workflow has its
+own: the server doesn't start when the variable is empty, or when another workflow or an agent has the same one. Whoever
+may start the workflow gets its results with the service identity's rights, so name only those who may see them. More
+is in [identity](identity.md#runs).
 
 ### 5. Call a model through the platform
 
@@ -198,5 +221,5 @@ or `agent_chat.connectors`. The first use case needed four, which every later on
 |---|---|
 | judging an article with a model | `complete` and `Completion` in `agent_chat.gateways`: one plain model call for a step |
 | not judging an article twice after a restart | `StepContext.once`: a step's items, stored one by one |
-| the master list app reading its results | `GET /api/runs/<id>` answers the API key that the run ran as |
+| the master list app reading its results | `GET /api/runs/<id>` answers the API key that started the run |
 | tunable values and the event types, checked and recorded on each run | `Settings` in `agent_chat.run`, and `StepContext.settings` |
