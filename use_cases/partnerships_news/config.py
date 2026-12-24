@@ -16,15 +16,10 @@ def allowed_api_keys() -> tuple[str, ...]:
 
 
 def source() -> str:
-    """Where the articles come from: "model-search", "stand-in", or nothing, which fails the run (sources/)."""
+    """Where the articles come from: "model-search", or nothing, which fails the run (sources/)."""
     return _setting("PARTNERSHIPS_NEWS_SOURCE")
 
 
 def search_model() -> str:
     """The model at the gateway that searches the web, for the "model-search" source."""
     return _setting("PARTNERSHIPS_NEWS_SEARCH_MODEL")
-
-
-def model() -> str | None:
-    """The model that judges the articles: the platform's own unless PARTNERSHIPS_NEWS_MODEL names another."""
-    return _setting("PARTNERSHIPS_NEWS_MODEL") or None

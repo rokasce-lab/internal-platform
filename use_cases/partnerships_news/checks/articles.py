@@ -4,9 +4,12 @@ from datetime import date, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
-MAX_TITLE = 300
+from .lengths import cut, json_length
+
+MAX_TITLE = 500
 MAX_URL = 500
-MAX_SNIPPET = 600
+MAX_SNIPPET = 750
+"""All three in characters of JSON (lengths.py)."""
 
 
 def article(item: Any, since: date) -> dict[str, Any] | None:
@@ -15,8 +18,8 @@ def article(item: Any, since: date) -> dict[str, Any] | None:
     someone's page."""
     if not isinstance(item, dict):
         return None
-    title, url = _line(item.get("title"))[:MAX_TITLE], item.get("url")
-    if not title or not isinstance(url, str) or len(url := url.strip()) > MAX_URL:
+    title, url = cut(_line(item.get("title")), MAX_TITLE), item.get("url")
+    if not title or not isinstance(url, str) or json_length(url := url.strip()) > MAX_URL:
         return None
     try:
         address = urlsplit(url)
@@ -32,7 +35,7 @@ def article(item: Any, since: date) -> dict[str, Any] | None:
         "title": title,
         "url": url,
         "published": published.isoformat() if published else None,
-        "snippet": _line(item.get("snippet"))[:MAX_SNIPPET],
+        "snippet": cut(_line(item.get("snippet")), MAX_SNIPPET),
     }
 
 

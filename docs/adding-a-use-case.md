@@ -18,15 +18,15 @@ flowchart TB
     collect["1 collect<br/>ask the news source for articles, per company"]
     dedup["2 dedup<br/>drop repeats, per company"]
     classify["3 classify<br/>one model call per article:<br/>about this company? event type, score, why"]
-    deliver["4 deliver<br/>keep the events at or above keep_score, count the rest"]
+    deliver["4 deliver<br/>keep the events scoring 60 or more, count the rest"]
     collect --> dedup --> classify --> deliver
   end
-  source["News source<br/>model-search or stand-in"]
+  source["News source<br/>model-search"]
   model["Model gateway, nexos.ai<br/>through agent_chat.gateways.complete"]
   db[("SQLite: runs, steps, step_items")]
   caller -->|"POST /api/workflows/partnerships-news/runs"| collect
   collect --> source
-  source -.->|"model-search only"| model
+  source --> model
   classify --> model
   deliver -->|"events and counts"| db
   caller -->|"GET /api/runs/&lt;id&gt;"| db
@@ -73,7 +73,7 @@ What a step should know:
 | **`GiveUp` ends the run at once**, for what another attempt can't fix | wrong parameters, and no configured news source ([`parameters.py`](../use_cases/partnerships_news/parameters.py), [`sources/__init__.py`](../use_cases/partnerships_news/sources/__init__.py)) |
 | **`context.once(item, make)` keeps one part of a step**: the next attempt gets the stored result instead of doing it again | one model call per article in `classify`, one search per company in `collect` |
 | **`context.add_usage(...)` counts tokens** for the run | after every model call |
-| **The result is stored whole**, at most 256 Ki characters of JSON | hence 25 companies and 5 articles each |
+| **The result is stored whole**, at most 256 Ki characters of JSON | hence 25 companies, 5 articles each, and a limit on every text, counted as JSON ([`lengths.py`](../use_cases/partnerships_news/checks/lengths.py)) |
 | **Check the parameters in the first step.** The platform stores them as they come | `collect` calls `parameters.read` |
 
 ### 3. Put them in order and register
@@ -129,7 +129,7 @@ another is named, the platform's model:
 
 ```python
 # use_cases/partnerships_news/tasks/classify.py, shortened
-reply = await complete(messages, config.model())
+reply = await complete(messages)
 context.add_usage(reply.input_tokens, reply.output_tokens)
 ```
 
@@ -146,8 +146,9 @@ then records the article as unclassified instead of failing the run.
   ([`config.py`](../use_cases/partnerships_news/config.py)) and listed in the use case's README and in
   [`.env.example`](../apps/agent-chat/.env.example). Leave out a default that would do something nobody chose: without
   `PARTNERSHIPS_NEWS_SOURCE` a run fails and says which setting is missing.
-- **What comes from outside sits behind an interface**, with a stand-in beside the real thing:
-  [`sources/`](../use_cases/partnerships_news/sources) has both.
+- **What comes from outside sits behind an interface**, [`sources/`](../use_cases/partnerships_news/sources) in the
+  example, so that the tests can put a fake in its place. The fake stays in the tests: a run never delivers made-up
+  data.
 
 ### 7. Say what the result is
 
@@ -171,14 +172,14 @@ A use case's tests go in [`apps/agent-chat/tests`](../apps/agent-chat/tests), on
 - **Load the use case as the server does**, with `use_cases.load()` and the default `USE_CASES_DIR`. The other tests
   load the fixtures in `tests/fixtures/use_cases` instead.
 - **Call nothing live.** The tests' server answers the model calls (`world.model` in
-  [`standins.py`](../apps/agent-chat/tests/standins.py)), and the use case's own stand-in source finds the articles
+  [`standins.py`](../apps/agent-chat/tests/standins.py)), and the test file's own news source finds the articles
   that a test gives it.
 - **Cover each step**, a bad reply from outside, who may start it, and a run that is cut short: `restart` from
   `test_runs.py` plays a new process.
 
 ### 9. Write it up
 
-A `README.md` in the folder: what it does, its parameters, the result, the settings, and what is a stand-in or was never
+A `README.md` in the folder: what it does, its parameters, the result, the settings, and what was never
 checked against the real thing. Add the settings to `.env.example`.
 
 ## When the platform lacks something

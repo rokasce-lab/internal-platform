@@ -6,9 +6,12 @@ from agent_chat.run import StepContext
 
 from .. import parameters
 
+KEEP_SCORE = 60
+"""Events that score this or more are kept."""
+
 
 async def deliver(context: StepContext) -> dict[str, Any]:
-    """`{source, since, keep_score, events, counts}`, which is what a caller reads (README.md, "The result"). An
+    """`{source, since, events, counts}`, which is what a caller reads (README.md, "The result"). An
     event is `{company_id, company_name, event_type, score, why, title, url, published}`; the highest scores come
     first. The counts add up: collected = duplicates + off_topic + unclassified + low_score + kept."""
     asked = parameters.read(context.parameters)
@@ -29,7 +32,7 @@ async def deliver(context: StepContext) -> dict[str, Any]:
             "published": article["published"],
         }
         for article in sorted(found, key=lambda article: -article["score"])
-        if article["score"] >= asked.keep_score
+        if article["score"] >= KEEP_SCORE
     ]
     counts = {
         "collected": len(collected["articles"]),
@@ -42,7 +45,6 @@ async def deliver(context: StepContext) -> dict[str, Any]:
     return {
         "source": collected["source"],
         "since": collected["since"],
-        "keep_score": asked.keep_score,
         "events": events,
         "counts": counts,
     }

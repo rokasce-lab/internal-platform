@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, timedelta
 from itertools import islice
 from typing import Any
 
-from agent_chat.run import StepContext
+from agent_chat.run import GiveUp, StepContext
 
 from .. import checks, parameters, sources
 from ..parameters import Company
@@ -18,10 +18,14 @@ RECENT_DAYS = 7
 
 async def collect(context: StepContext) -> dict[str, Any]:
     """`{source, since, articles: [{company_id, title, url, published, snippet}]}`. The parameters are checked here,
-    in the first step: a run with wrong ones, or without a configured source, fails at once and says why."""
+    in the first step: a run with wrong ones, or without a configured source, fails at once and says why. The source
+    and `since` are the first attempt's in every later one, as the articles kept from it are."""
     asked = parameters.read(context.parameters)
     source = sources.configured()
-    since = asked.since or datetime.now(UTC).date() - timedelta(days=RECENT_DAYS)
+    basis = await context.once("basis", lambda: _basis(source, asked.since))
+    if source.name != basis["source"]:
+        raise GiveUp(f"The run began with the news source {basis['source']}, and now {source.name} is configured.")
+    since = date.fromisoformat(basis["since"])
 
     articles: list[dict[str, Any]] = []
     for number, company in enumerate(asked.companies):
@@ -30,7 +34,12 @@ async def collect(context: StepContext) -> dict[str, Any]:
             f"company-{number}", lambda company=company: _search(context, source, company, since)
         )
         articles += [{"company_id": company.id, **article} for article in found]
-    return {"source": source.name, "since": since.isoformat(), "articles": articles}
+    return basis | {"articles": articles}
+
+
+async def _basis(source: NewsSource, since: date | None) -> dict[str, str]:
+    since = since or datetime.now(UTC).date() - timedelta(days=RECENT_DAYS)
+    return {"source": source.name, "since": since.isoformat()}
 
 
 async def _search(context: StepContext, source: NewsSource, company: Company, since: date) -> list[dict[str, Any]]:

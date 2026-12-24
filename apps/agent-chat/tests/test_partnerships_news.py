@@ -1,12 +1,11 @@
 """The first real use case, use_cases/partnerships_news at the top of the repo: the server's own loader finds it, and
-its workflow runs here against the tests' model, with its stand-in news source. Nothing outside is called."""
+its workflow runs here against the tests' model, with a news source of the tests'. Nothing outside is called."""
 
 import asyncio
 import json
 import sys
 from collections import Counter
-from datetime import UTC, date, datetime, timedelta
-from importlib import import_module
+from datetime import UTC, datetime, timedelta
 from types import ModuleType
 from typing import Any
 
@@ -84,15 +83,30 @@ def news(addresses: tuple[str, str]) -> ModuleType:
     return sys.modules["use_cases.partnerships_news"]
 
 
+class Shelf:
+    """A news source that finds what a test put there, by the company's id."""
+
+    def __init__(self, articles: dict[Any, list[Any]], name: str = "shelf") -> None:
+        self.name = name
+        self.shelved = articles
+
+    async def articles(self, company: Any, since: Any, used: Any) -> list[Any]:
+        return self.shelved[company.id]
+
+
 @pytest.fixture
-def found(news: ModuleType, world: World, monkeypatch: pytest.MonkeyPatch) -> dict[Any, list[Any]]:
-    """A run here reads the stand-in source, which finds these articles, and the tests' model judges them."""
-    for name in ("PARTNERSHIPS_NEWS_SEARCH_MODEL", "PARTNERSHIPS_NEWS_MODEL"):
+def unconfigured(news: ModuleType, world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No news source is set, and the tests' model judges the articles."""
+    for name in ("PARTNERSHIPS_NEWS_SOURCE", "PARTNERSHIPS_NEWS_SEARCH_MODEL"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("PARTNERSHIPS_NEWS_SOURCE", "stand-in")
-    shelf = dict(FOUND)
-    monkeypatch.setattr(import_module("use_cases.partnerships_news.sources.stand_in"), "ARTICLES", shelf)
     world.model = judge
+
+
+@pytest.fixture
+def found(news: ModuleType, unconfigured: None, monkeypatch: pytest.MonkeyPatch) -> dict[Any, list[Any]]:
+    """What the news source finds in a run here."""
+    shelf = dict(FOUND)
+    monkeypatch.setattr(news.sources, "configured", lambda: Shelf(shelf))
     return shelf
 
 
@@ -136,9 +150,8 @@ def test_a_program_starts_a_run_and_reads_its_events(visitor: httpx.Client, worl
     assert (run["status"], run["error"], run["runsAs"]) == ("succeeded", None, "evals")
     assert attempts(run) == [(name, 1, "succeeded") for name in ("collect", "dedup", "classify", "deliver")]
     assert run["steps"][-1]["output"] == {
-        "source": "stand-in",
+        "source": "shelf",
         "since": SINCE,
-        "keep_score": 60,
         "events": [
             {
                 "company_id": 2,
@@ -174,7 +187,7 @@ def test_a_program_starts_a_run_and_reads_its_events(visitor: httpx.Client, worl
 
 def test_collect_keeps_what_can_be_used(world: World, found: dict) -> None:
     collected = outputs(carry_out({"companies": [ACME], "since": SINCE}))["collect"]
-    assert (collected["source"], collected["since"]) == ("stand-in", SINCE)
+    assert (collected["source"], collected["since"]) == ("shelf", SINCE)
     assert [article["title"] for article in collected["articles"]] == [
         "Acme Pay partners with Globex",
         "Globex and Acme Pay team up",
@@ -195,19 +208,61 @@ def test_without_since_it_is_the_last_week(world: World, found: dict) -> None:
     assert [article["title"] for article in collected["articles"]] == ["Fresh"]
 
 
-def test_a_company_the_stand_in_does_not_know_gets_made_up_articles(world: World, found: dict) -> None:
-    world.model = lambda messages: '{"about_company": false}' if "Bakery" in messages[1]["content"] else judge(messages)
-    result = outputs(carry_out({"companies": [{"id": "new", "name": "Nova"}], "since": SINCE}))["deliver"]
-    assert result["counts"] == {
-        "collected": 3,
-        "duplicates": 1,
-        "off_topic": 1,
-        "unclassified": 0,
-        "low_score": 0,
-        "kept": 1,
-    }
-    [event] = result["events"]
-    assert event["title"].startswith("[Made up] Nova") and event["url"].startswith("https://news.invalid/")
+@pytest.mark.parametrize("switched", [False, True])
+def test_another_attempt_keeps_the_source_and_since_of_the_first(
+    news: ModuleType, world: World, found: dict, monkeypatch: pytest.MonkeyPatch, switched: bool
+) -> None:
+    """The first attempt fails at the second company, and midnight passes before the next one."""
+    now = datetime(2026, 12, 24, 23, 58, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return now
+
+    class Failing(Shelf):
+        async def articles(self, company: Any, since: Any, used: Any) -> list[Any]:
+            nonlocal now
+            if company.id == 2:
+                now += timedelta(minutes=5)
+                later = Shelf(found, "another" if switched else "shelf")
+                monkeypatch.setattr(news.sources, "configured", lambda: later)
+                raise RuntimeError("the search is down")
+            return await super().articles(company, since, used)
+
+    monkeypatch.setattr(sys.modules["use_cases.partnerships_news.tasks.collect"], "datetime", Clock)
+    monkeypatch.setattr(news.sources, "configured", lambda: Failing(found))
+    run = carry_out({"companies": [ACME, BOLT]})
+    if switched:
+        assert attempts(run) == [("collect", 1, "failed"), ("collect", 2, "failed")]
+        assert run["error"].startswith("collect: GiveUp: The run began with the news source shelf, and now another is")
+    else:
+        assert attempts(run)[:2] == [("collect", 1, "failed"), ("collect", 2, "succeeded")]
+        result = outputs(run)["deliver"]
+        assert (result["source"], result["since"]) == ("shelf", "2026-12-17")
+
+
+@pytest.mark.parametrize("letter", ["x", "Ж", "😀", '"'])
+def test_the_largest_run_fits_whatever_the_language(world: World, found: dict, letter: str) -> None:
+    """25 companies with 5 articles each, every text as long as it may be or longer: no step's result is too large."""
+    taken = len(json.dumps(letter)) - 2
+    companies = [{"id": f"{number:02}" + "i" * 198, "name": letter * min(200, 400 // taken)} for number in range(25)]
+    for company in companies:
+        found[company["id"]] = [
+            {
+                "title": f"{number} " + letter * 1000,
+                "url": f"https://news.example/{number}/".ljust(500, "x"),
+                "published": "2026-12-20",
+                "snippet": letter * 1000,
+            }
+            for number in range(5)
+        ]
+    world.model = lambda messages: verdict("merger_acquisition", 100, letter * 1000)
+    run = carry_out({"companies": companies, "since": SINCE})
+    assert run["status"] == "succeeded", run["error"]
+    result = outputs(run)["deliver"]
+    assert result["counts"]["kept"] == 125
+    assert result["events"][0]["title"].startswith(f"0 {letter * 40}")
 
 
 def test_dedup_is_per_company_by_address_and_title(world: World, found: dict) -> None:
@@ -248,13 +303,17 @@ def test_classify_asks_about_one_company_and_one_article(world: World, found: di
     found["c-1"] = [DEAL]
     classified = outputs(carry_out({"companies": [ACME], "since": SINCE}))["classify"]
     assert classified["articles"] == [
-        {"company_id": "c-1"} | DEAL | {
+        {
+            "company_id": "c-1",
+            "title": DEAL["title"],
+            "url": DEAL["url"],
+            "published": DEAL["published"],
             "outcome": "event",
             "event_type": "partnership",
             "score": 75,
             "why": "A new distribution partner.",
         }
-    ]  # fmt: skip
+    ]
     [request] = world.model_requests
     system, question = (message["content"] for message in request["messages"])
     for id, description in news_event_types().items():  # the list is the file's, and all of it
@@ -263,6 +322,7 @@ def test_classify_asks_about_one_company_and_one_article(world: World, found: di
         "Company: Acme Pay",
         "Also known as: Acme",
         "Website: acmepay.example",
+        "Status: target",
         "",
         "Article",
         "Title: Acme Pay partners with Globex",
@@ -270,6 +330,21 @@ def test_classify_asks_about_one_company_and_one_article(world: World, found: di
         "Published: 2026-12-20",
         "Text: What happened: Acme Pay partners with Globex.",
     ]
+
+
+@pytest.mark.parametrize("status", ["target", "partner", "lost_partner"])
+def test_the_model_is_told_what_the_company_is_to_the_team(world: World, found: dict, status: str) -> None:
+    found["c-1"] = [article("Acme Pay has a new CEO")]
+
+    def by_status(messages: list[dict[str, Any]]) -> str:
+        lost = "Status: lost_partner" in messages[1]["content"].splitlines()
+        return verdict("lost_partner_change" if lost else "leadership_change", 80)
+
+    world.model = by_status
+    [event] = outputs(carry_out({"companies": [ACME | {"status": status}], "since": SINCE}))["deliver"]["events"]
+    assert event["event_type"] == ("lost_partner_change" if status == "lost_partner" else "leadership_change")
+    [request] = world.model_requests
+    assert f"Status: {status}" in request["messages"][1]["content"].splitlines()
 
 
 def news_event_types() -> dict[str, str]:
@@ -302,6 +377,21 @@ def test_a_reply_that_cannot_be_read_gets_one_more_try(world: World, found: dict
     assert second[:2] == first and [message["role"] for message in second[2:]] == ["assistant", "user"]
     assert second[2]["content"].startswith('{"about_company": true, "event_type": "gossip"')
     assert "`event_type` must be one of partnership, customer_benefit" in second[3]["content"]
+
+
+@pytest.mark.parametrize("nothing", ["", " \n"])
+def test_a_model_that_says_nothing_is_asked_again(world: World, found: dict, nothing: str) -> None:
+    """As a provider that refuses a message without text does, the model here answers one with an error."""
+    found["c-1"] = [DEAL]
+
+    def silent(messages: list[dict[str, Any]]) -> Any:
+        return nothing if all(message["content"].strip() for message in messages) else Response("empty message", 400)
+
+    world.model = silent
+    run = carry_out({"companies": [ACME], "since": SINCE})
+    assert attempts(run)[2] == ("classify", 1, "succeeded")
+    assert outputs(run)["deliver"]["counts"]["unclassified"] == 1
+    assert judged(world) == {"Acme Pay partners with Globex": 2}
 
 
 def test_two_replies_that_cannot_be_read_leave_the_article_unclassified(world: World, found: dict) -> None:
@@ -350,16 +440,13 @@ def test_what_counts_as_a_verdict(news: ModuleType, reply: str, expected: Any) -
             checks.verdict(reply, news_event_types())
 
 
-def test_keep_score_decides_what_is_delivered(world: World, found: dict) -> None:
-    found["c-1"] = [DEAL, article("Acme Pay sponsors a marathon")]
-    for keep_score, kept, low in ((0, [75, 30], 0), (75, [75], 1), (76, [], 2)):
-        result = outputs(carry_out({"companies": [ACME], "since": SINCE, "keep_score": keep_score}))["deliver"]
-        assert [event["score"] for event in result["events"]] == kept
-        assert (result["keep_score"], result["counts"]["low_score"], result["counts"]["kept"]) == (
-            keep_score,
-            low,
-            len(kept),
-        )
+def test_events_that_score_60_or_more_are_delivered(world: World, found: dict) -> None:
+    found["c-1"] = [article("One"), article("Two"), article("Three")]
+    scores = iter([59, 60, 61])
+    world.model = lambda messages: verdict("other", next(scores))
+    result = outputs(carry_out({"companies": [ACME], "since": SINCE}))["deliver"]
+    assert [event["score"] for event in result["events"]] == [61, 60]
+    assert (result["counts"]["low_score"], result["counts"]["kept"]) == (1, 2)
 
 
 def test_a_run_cut_short_in_classify_does_not_judge_an_article_twice(world: World, found: dict) -> None:
@@ -407,14 +494,13 @@ def test_a_failed_model_call_is_the_runners_to_try_again(world: World, found: di
     ("settings", "error"),
     [
         ({}, "No news source is configured: set PARTNERSHIPS_NEWS_SOURCE to model-search"),
-        ({"PARTNERSHIPS_NEWS_SOURCE": "google"}, 'PARTNERSHIPS_NEWS_SOURCE must be "model-search" or'),
+        ({"PARTNERSHIPS_NEWS_SOURCE": "stand-in"}, 'PARTNERSHIPS_NEWS_SOURCE must be "model-search", not "stand-in".'),
         ({"PARTNERSHIPS_NEWS_SOURCE": "model-search"}, "The model-search source needs PARTNERSHIPS_NEWS_SEARCH_MODEL"),
     ],
 )
 def test_without_a_source_a_run_fails_in_collect(
-    world: World, found: dict, monkeypatch: pytest.MonkeyPatch, settings: dict[str, str], error: str
+    world: World, unconfigured: None, monkeypatch: pytest.MonkeyPatch, settings: dict[str, str], error: str
 ) -> None:
-    monkeypatch.delenv("PARTNERSHIPS_NEWS_SOURCE")
     for name, value in settings.items():
         monkeypatch.setenv(name, value)
     run = carry_out({"companies": [ACME]})
@@ -427,10 +513,11 @@ def searching(messages: list[dict[str, Any]]) -> bool:
     return "by searching the web" in messages[0]["content"]
 
 
-def test_the_real_source_asks_a_model_that_searches(world: World, found: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_real_source_asks_a_model_that_searches(
+    world: World, unconfigured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("PARTNERSHIPS_NEWS_SOURCE", "model-search")
     monkeypatch.setenv("PARTNERSHIPS_NEWS_SEARCH_MODEL", "a-model-that-searches")
-    monkeypatch.setenv("PARTNERSHIPS_NEWS_MODEL", "a-model-that-judges")
     results = {"articles": [DEAL, {"title": "No address"}, article("Undated") | {"published": None}]}
     world.model = lambda messages: f"```json\n{json.dumps(results)}\n```" if searching(messages) else judge(messages)
 
@@ -452,11 +539,13 @@ def test_the_real_source_asks_a_model_that_searches(world: World, found: dict, m
         '{"articles": [{"title": "the headline", "url": "https://...", "published": "YYYY-MM-DD"'
         in (search["messages"][0]["content"])
     )
-    assert [request["model"] for request in judging] == ["a-model-that-judges"] * 2
+    assert [request["model"] for request in judging] == ["a-model"] * 2
     assert (run["inputTokens"], run["outputTokens"]) == (30, 6)  # the search counts too
 
 
-def test_a_search_that_gives_no_list_is_tried_again(world: World, found: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_search_that_gives_no_list_is_tried_again(
+    world: World, unconfigured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("PARTNERSHIPS_NEWS_SOURCE", "model-search")
     monkeypatch.setenv("PARTNERSHIPS_NEWS_SEARCH_MODEL", "a-model-that-searches")
     searches = iter(['{"articles": []}', "I found nothing, sorry.", '{"articles": {}}', '{"articles": []}'])
@@ -491,13 +580,16 @@ def test_a_search_that_gives_no_list_is_tried_again(world: World, found: dict, m
         ({"companies": [{"id": 1, "name": "x" * 201}]}, "Company 1 needs a `name` of at most 200 characters."),
         ({"companies": [BOLT | {"aliases": "Bolt"}]}, "The `aliases` of company 2 must be a list of at most 10 names."),
         ({"companies": [BOLT | {"domain": 7}]}, "The `domain` of company 2 must be a text like example.com."),
-        ({"companies": [BOLT | {"website": "x"}]}, "A company can't have website: only aliases, domain, id, name."),
+        ({"companies": [BOLT | {"website": "x"}]}, "A company can't have website: only aliases, domain, id, name, s"),
+        ({"companies": [BOLT | {"status": "lost"}]}, "The `status` of company 2 must be one of target, partner, l"),
+        ({"companies": [BOLT | {"status": None}]}, "The `status` of company 2 must be one of target, partner, lost_p"),
+        ({"companies": [BOLT | {"name": "Ж" * 67}]}, "The `name` of company 2 must take at most 400 characters"),
+        ({"companies": [BOLT | {"id": "Ж" * 34}]}, "The `id` of company 'ЖЖ"),
+        ({"companies": [BOLT | {"id": 10**200}]}, "The `id` of company 1000"),
         ({"companies": [BOLT, ACME, BOLT]}, "Two of the `companies` have the same `id`."),
         ({"companies": [ACME], "since": "last week"}, "`since` must be a date like 2026-12-24, not 'last week'."),
         ({"companies": [ACME], "since": 20261201}, "`since` must be a date like 2026-12-24, not 20261201."),
-        ({"companies": [ACME], "keep_score": "60"}, "`keep_score` must be a whole number from 0 to 100, not '60'."),
-        ({"companies": [ACME], "keep_score": 101}, "`keep_score` must be a whole number from 0 to 100, not 101."),
-        ({"companies": [ACME], "keepScore": 70}, "The parameters can't have keepScore: only companies, keep_score,"),
+        ({"companies": [ACME], "keep_score": 70}, "The parameters can't have keep_score: only companies, since."),
     ],
 )
 def test_wrong_parameters_fail_the_run_at_once(world: World, found: dict, parameters: dict, error: str) -> None:
@@ -550,9 +642,3 @@ def test_the_setting_names_the_api_keys(news: ModuleType, monkeypatch: pytest.Mo
     monkeypatch.setenv("PARTNERSHIPS_NEWS_API_KEYS", "Master-List, evals,,")
     assert news.pipeline.workflow().allowed_api_keys == ("master-list", "evals")
     assert news.pipeline.workflow().open_to(RunsAs("api_key", "master-list"))
-
-
-def test_the_stand_in_says_what_it_is(news: ModuleType) -> None:
-    stand_in = news.sources.stand_in
-    made_up = stand_in.made_up(news.parameters.Company("x", "Nova"), date(2026, 12, 1))
-    assert all("[Made up]" in article["title"] and "made-up" in article["snippet"] for article in made_up)

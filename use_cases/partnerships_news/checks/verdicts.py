@@ -2,9 +2,11 @@
 
 from typing import Any
 
+from .lengths import cut
 from .replies import Malformed, as_object
 
 MAX_WHY = 300
+"""In characters of JSON (lengths.py)."""
 
 
 def verdict(reply: str, event_types: dict[str, str]) -> dict[str, Any]:
@@ -25,4 +27,4 @@ def verdict(reply: str, event_types: dict[str, str]) -> dict[str, Any]:
         raise Malformed("`score` must be a whole number from 0 to 100.")
     if not isinstance(why, str) or not (why := " ".join(why.split())):
         raise Malformed("`why` must be one line of text.")
-    return {"outcome": "event", "event_type": event_type, "score": int(score), "why": why[:MAX_WHY]}
+    return {"outcome": "event", "event_type": event_type, "score": int(score), "why": cut(why, MAX_WHY)}
