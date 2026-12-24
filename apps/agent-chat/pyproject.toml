@@ -10,11 +10,11 @@ dependencies = [
     "httpx2>=2.18.1",
     "openai>=3.74.1",
     "mcp>=2.4.0",
+    "pyjwt[crypto]>=2.15.1",
 ]
 
 [project.scripts]
 agent-chat = "agent_chat.main:main"
-agent-chat-hash-password = "agent_chat.auth:print_app_user"
 
 [build-system]
 requires = ["uv_build>=0.13.1,<0.14.0"]

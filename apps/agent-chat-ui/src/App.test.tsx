@@ -243,23 +243,20 @@ test('signed out, every page goes to sign in', async () => {
   await waitFor(() => expect(leaveFor).toHaveBeenCalledWith('/login?next=%2Fdebug'));
 });
 
-test('signing in passes the return address and goes where the server says', async () => {
-  const calls = server({ 'POST /api/login': { body: { next: '/business-context/' } } });
-  open('/login?next=/business-context/');
-  await userEvent.type(screen.getByLabelText('Email'), 'ana@example.com');
-  await userEvent.type(screen.getByLabelText('Password'), 'pw{Enter}');
-  await waitFor(() => expect(leaveFor).toHaveBeenCalledWith('/business-context/'));
-  expect(calls[0].body).toEqual({ email: 'ana@example.com', password: 'pw', next: '/business-context/' });
+test('the sign-in link carries the return address', () => {
+  server({});
+  open('/login?next=%2Fbusiness-context%2F%23%2Fproducts%2Facme');
+  expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute(
+    'href',
+    '/api/login?next=%2Fbusiness-context%2F%23%2Fproducts%2Facme',
+  );
 });
 
-test('a wrong password says so and stays', async () => {
-  server({ 'POST /api/login': { status: 401, body: { detail: 'Wrong email or password.' } } });
-  open('/login');
-  await userEvent.type(screen.getByLabelText('Email'), 'ana@example.com');
-  await userEvent.type(screen.getByLabelText('Password'), 'no{Enter}');
-  expect(await screen.findByRole('alert')).toHaveTextContent('Wrong email or password.');
-  expect(leaveFor).not.toHaveBeenCalled();
-  expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled();
+test('a sign-in that failed says why and can be tried again', () => {
+  server({});
+  open('/login?error=refused&next=%2Fdebug');
+  expect(screen.getByText('This account can’t sign in here.')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/api/login?next=%2Fdebug');
 });
 
 test('a trace shows its spans, and the conversation can be deleted', async () => {

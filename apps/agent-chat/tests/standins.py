@@ -1,14 +1,21 @@
-"""Stand-ins for what the app calls over HTTP: nexos.ai's models, the MCP gateway and business-context-service."""
+"""Stand-ins for what the app calls over HTTP: nexos.ai's models, the MCP gateway, business-context-service and the
+sign-in provider."""
 
 import asyncio
 import json
 import threading
+import time
+from base64 import b64encode, urlsafe_b64encode
 from collections.abc import AsyncIterator, Callable
+from hashlib import sha256
 from typing import Any
+from urllib.parse import parse_qs, quote, urlencode
 
+import jwt
 import uvicorn
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -43,6 +50,10 @@ def usual_model(messages: list[dict[str, Any]]) -> Any:
     )
 
 
+CLIENT = ("an-app", "a client/secret")  # the app's registration at the provider
+KEY, STRANGERS_KEY = (rsa.generate_private_key(public_exponent=65537, key_size=2048) for _ in range(2))
+
+
 class World:
     """What the stand-ins do and what reached them."""
 
@@ -55,6 +66,12 @@ class World:
         self.gateway_goodbye = 0.0  # seconds to close a session
         self.service: tuple[int, dict[str, str]] = (200, {})
         self.service_requests: list[dict[str, Any]] = []
+        self.person = "ana@example.com"  # who is signed in at the provider
+        self.claims: dict[str, Any] = {}  # instead of the ID token's usual ones; None leaves one out
+        self.signing: dict[str, Any] = {}  # instead of jwt.encode's usual arguments
+        self.discovery: dict[str, Any] = {}  # instead of the document's usual entries
+        self.provider_status = 0  # an error for every call
+        self.codes: dict[str, dict[str, str]] = {}  # what the browser was sent with, by the code it got
 
 
 world = World()
@@ -120,6 +137,71 @@ async def service(request: Request) -> Response:
     world.service_requests.append(seen)
     status, headers = world.service
     return JSONResponse({"detail": "from the service"}, status, headers)
+
+
+@app.middleware("http")
+async def provider_moods(request: Request, call_next: Any) -> Response:
+    if request.url.path.startswith("/sso/") and world.provider_status:
+        return Response("not now", world.provider_status)
+    return await call_next(request)
+
+
+@app.get("/sso/.well-known/openid-configuration")
+async def discovery(request: Request) -> dict[str, Any]:
+    issuer = f"{request.base_url}sso"
+    usual = {
+        "issuer": issuer,
+        "authorization_endpoint": f"{issuer}/authorize",
+        "token_endpoint": f"{issuer}/token",
+        "jwks_uri": f"{issuer}/keys",
+    }
+    return usual | world.discovery
+
+
+@app.get("/sso/keys")
+async def keys() -> dict[str, Any]:
+    public = jwt.algorithms.RSAAlgorithm.to_jwk(KEY.public_key(), as_dict=True)
+    return {"keys": [public | {"kid": "key-1", "use": "sig", "alg": "RS256"}]}
+
+
+@app.get("/sso/authorize")
+async def authorize(request: Request) -> Response:
+    """The person is signed in already, so the browser goes straight back."""
+    asked = dict(request.query_params)
+    code = f"code-{len(world.codes)}"
+    world.codes[code] = asked
+    return RedirectResponse(f"{asked['redirect_uri']}?{urlencode({'code': code, 'state': asked['state']})}", 302)
+
+
+@app.post("/sso/token")
+async def token(request: Request) -> Response:
+    form = {name: values[0] for name, values in parse_qs((await request.body()).decode()).items()}
+    asked = world.codes.pop(form["code"], None)  # good once
+    challenge = urlsafe_b64encode(sha256(form["code_verifier"].encode()).digest()).decode().rstrip("=")
+    basic = "Basic " + b64encode(":".join(quote(part, safe="") for part in CLIENT).encode()).decode()
+    if request.headers.get("authorization") != basic:
+        return JSONResponse({"error": "invalid_client"}, 401)
+    if (
+        not asked
+        or form["grant_type"] != "authorization_code"
+        or (asked["code_challenge_method"], asked["code_challenge"]) != ("S256", challenge)
+        or asked["redirect_uri"] != form["redirect_uri"]
+    ):
+        return JSONResponse({"error": "invalid_grant"}, 400)
+    now = int(time.time())
+    usual = {
+        "iss": f"{request.base_url}sso",
+        "aud": CLIENT[0],
+        "sub": f"id-of-{world.person}",
+        "iat": now,
+        "exp": now + 300,
+        "nonce": asked["nonce"],
+        "email": world.person,
+        "email_verified": True,
+    }
+    claims = {name: value for name, value in (usual | world.claims).items() if value is not None}
+    signing = {"key": KEY, "algorithm": "RS256", "headers": {"kid": "key-1"}} | world.signing
+    return JSONResponse({"access_token": "unused", "token_type": "Bearer", "id_token": jwt.encode(claims, **signing)})
 
 
 app.mount("/", gateway.streamable_http_app())  # at /mcp

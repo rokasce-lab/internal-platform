@@ -1,10 +1,11 @@
 """The app: sign-in, conversations and traces for the pages, the pages themselves, and the routers beside this file."""
 
-import asyncio
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlencode
 
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -14,7 +15,9 @@ from pydantic import BaseModel
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from . import auth, business_context, chat, db, prompts, runs, settings
+from . import auth, business_context, chat, db, oidc, prompts, runs, settings
+
+log = logging.getLogger("uvicorn.error")
 
 # Built by the root Dockerfile from apps/agent-chat-ui.
 UI = Path(settings.optional("UI_DIR", "/app/ui"))
@@ -62,18 +65,42 @@ app.include_router(business_context.router)
 own_pages_only = Depends(auth.own_pages_only)
 
 
-class Credentials(BaseModel):
-    email: str
-    password: str
-    next: str | None = None
+def _to_sign_in_page(error: oidc.SignInError, next: str) -> Response:
+    """The page has the words for each reason, and the link to try again."""
+    log.warning("Sign-in %s: %s", error.reason, error)
+    return RedirectResponse(f"/login?{urlencode({'error': error.reason, 'next': next})}", 303)
 
 
-@app.post("/api/login", dependencies=[own_pages_only])
-async def login(body: Credentials, request: Request, response: Response) -> dict[str, str]:
-    if not await asyncio.to_thread(auth.password_matches, body.email, body.password):  # slow on purpose
-        raise HTTPException(401, "Wrong email or password.")
-    auth.start_session(request, response, body.email)
-    return {"next": auth.return_path(body.next)}
+@app.get("/api/login")
+async def login(request: Request, next: str | None = None) -> Response:
+    """Off to the provider, which sends the browser back to the callback."""
+    target = auth.return_path(next)
+    try:
+        address, attempt = await oidc.begin()
+    except oidc.SignInError as error:
+        return _to_sign_in_page(error, target)
+    response = RedirectResponse(address, 303)
+    auth.start_attempt(request, response, attempt, target)
+    return response
+
+
+@app.get("/api/login/callback")
+async def login_callback(request: Request, state: str = "", code: str = "", error: str = "") -> Response:
+    """OIDC_REDIRECT_URL: the provider's answer, good once and only in the browser that asked."""
+    attempt, target = auth.current_attempt(request) or (None, "/")
+    try:
+        if not attempt:
+            raise oidc.SignInError("failed", "this browser has no sign-in under way, or it took too long")
+        if error or not code:
+            reason = "refused" if error == "access_denied" else "failed"
+            raise oidc.SignInError(reason, f"the provider answered error={error!r}")
+        person = await oidc.finish(attempt, state, code)
+        response = RedirectResponse(target, 303)
+        auth.start_session(request, response, person)
+    except oidc.SignInError as problem:
+        response = _to_sign_in_page(problem, target)
+    auth.end_attempt(response)
+    return response
 
 
 @app.post("/api/logout", dependencies=[own_pages_only])

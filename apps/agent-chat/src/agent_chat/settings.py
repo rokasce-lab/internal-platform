@@ -1,6 +1,7 @@
 """All configuration comes from environment variables (.env.example has the list), read when they are used."""
 
 import os
+from dataclasses import dataclass
 
 
 def optional(name: str, fallback: str = "") -> str:
@@ -26,3 +27,27 @@ def pairs(name: str) -> dict[str, str]:
 
 def nexos_api_url() -> str:
     return optional("NEXOS_API_URL", "https://api.nexos.ai/v1").rstrip("/")
+
+
+@dataclass(frozen=True)
+class SignIn:
+    """This app's registration at the OpenID Connect provider people sign in with."""
+
+    issuer: str  # exactly as the provider writes it, with or without the last slash
+    client_id: str
+    client_secret: str
+    redirect_url: str  # this app's /api/login/callback, as registered at the provider
+
+
+def sign_in() -> SignIn:
+    return SignIn(
+        issuer=required("OIDC_ISSUER"),
+        client_id=required("OIDC_CLIENT_ID"),
+        client_secret=required("OIDC_CLIENT_SECRET"),
+        redirect_url=required("OIDC_REDIRECT_URL"),
+    )
+
+
+def sign_in_domain() -> str:
+    """The one email domain that may sign in; "" when everyone the provider lets in may."""
+    return optional("OIDC_ALLOWED_DOMAIN").lower().removeprefix("@")
