@@ -1,6 +1,6 @@
 """The model gateway's client: one streamed model call through nexos.ai's OpenAI-compatible API, what a tool is to the
 model, and the call to an agent hosted in nexos.ai. The loop that makes the calls is run/loop.py. Also one plain model
-call for a workflow's step (`complete`), which is what a use case gets."""
+call for a workflow's step (`complete`), which is what a use case gets of this module."""
 
 import json
 from collections.abc import Awaitable, Callable
@@ -13,7 +13,7 @@ from openai import AsyncOpenAI
 
 from ..core import settings
 from ..core.messages import Emit, assistant, clean
-from ..core.tracer import Span, Tracer
+from ..core.tracer import Span, Tracer, step_span
 
 if TYPE_CHECKING:  # named in a signature only: this layer imports nothing from `run`
     from ..run.manifests import ExternalAgent
@@ -165,12 +165,24 @@ class Completion:
 
 
 async def complete(messages: list[dict[str, Any]], model: str | None = None) -> Completion:
-    """One model call outside a chat turn, for a workflow's step: no tools, no stream and no trace. With the platform's
-    model unless another of the gateway's is named, and with the platform's own key, so the caller needs none. The step
-    counts what it used itself (StepContext.add_usage). A call that fails raises, as the client does."""
+    """One model call outside a chat turn, for a workflow's step: no tools and no stream. With the platform's model
+    unless another of the gateway's is named, and with the platform's own key, so the caller needs none. The step
+    counts what it used itself (StepContext.add_usage). A call that fails raises, as the client does.
+
+    Called while the workflow runner runs a step, it is recorded as a span of that attempt, like an agent's model call
+    in a turn's trace: the messages, the reply, the tokens, or the error."""
     model = model or settings.required("NEXOS_MODEL_ID")
-    async with AsyncOpenAI(base_url=settings.nexos_api_url(), api_key=settings.required("NEXOS_API_KEY")) as client:
-        answer = await client.chat.completions.create(model=model, messages=messages)
-    text = answer.choices[0].message.content if answer.choices else None
-    used = answer.usage
-    return Completion(text or "", used.prompt_tokens if used else 0, used.completion_tokens if used else 0)
+    with step_span("model", model, {"messages": messages}) as span:
+        async with AsyncOpenAI(base_url=settings.nexos_api_url(), api_key=settings.required("NEXOS_API_KEY")) as client:
+            answer = await client.chat.completions.create(model=model, messages=messages)
+        choice, used = answer.choices[0] if answer.choices else None, answer.usage
+        reply = Completion(
+            (choice.message.content if choice else None) or "",
+            used.prompt_tokens if used else 0,
+            used.completion_tokens if used else 0,
+        )
+        span.output = assistant(reply.text, [])
+        span.attrs |= {"inputTokens": reply.input_tokens, "outputTokens": reply.output_tokens}
+        if choice and choice.finish_reason:
+            span.attrs["finishReason"] = choice.finish_reason
+    return reply

@@ -82,13 +82,12 @@ What a workflow and a step can do, and what happens after a restart, is in
 
 ## What a use case may import
 
-From the platform, only what these three packages name in their `__all__`, imported from the package itself:
+From the platform, only what these two packages name in their `__all__`, imported from the package itself:
 
 | Package | For | Offers today |
 |---|---|---|
-| `agent_chat.run` | defining and registering workflows, and declaring their settings files | `Workflow`, `Step`, `StepContext`, `GiveUp`, `RunsAs`, `ServiceIdentity`, `Settings`, `register` |
-| `agent_chat.gateways` | calling a model or a gateway tool | `complete`, `Completion`: one plain model call, with the platform's key. No gateway tools yet |
-| `agent_chat.connectors` | clients for systems reached directly | nothing yet |
+| `agent_chat.run` | defining and registering workflows, declaring their settings files, and what a step is given | `Workflow`, `Step`, `StepContext`, `GiveUp`, `RunsAs`, `ServiceIdentity`, `Settings`, `register`. A step calls a gateway tool with its `StepContext`: `context.call_tool` |
+| `agent_chat.gateways` | calling a model, and handling a gateway tool that fails | `complete`, `Completion`: one plain model call, with the platform's key. `ToolError`: what `context.call_tool` raises when the tool says it failed |
 
 So `from agent_chat.run import Step` is fine, and `from agent_chat.run.workflows import Step` or anything from
 `agent_chat.core` is not. This is a convention, checked in review: nothing stops such an import from working.
@@ -98,6 +97,37 @@ the name is added to the package's `__all__`. A use case doesn't reach into the 
 
 Everything else a use case imports is its own code (`from .tasks import ...`) or a package the server already depends
 on, listed in [`pyproject.toml`](../apps/agent-chat/pyproject.toml).
+
+## One way out
+
+> **Use-case code never opens a connection of its own. It reaches a model with `complete` and every other system with
+> `context.call_tool`, as the run's identity.**
+
+```python
+from agent_chat.gateways import ToolError
+from agent_chat.run import StepContext
+
+
+async def enrich(context: StepContext) -> dict:
+    found = {}
+    for company in context.results["collect"]["companies"]:
+        try:
+            found[company] = await context.call_tool("crm_lookup", {"customer": company})  # a made-up tool
+        except ToolError as error:  # the tool said no to this one
+            found[company] = {"skipped": str(error)}
+    return found
+```
+
+So a system that a workflow needs is a **connector**: a backend behind the MCP gateway, built and run with the gateway.
+It holds that system's credential, and a use case holds none. No HTTP client, database driver or SDK of another system
+belongs in a use case's folder. A use case's `sources/` holds the shape of a question and of its answer, never an
+address or a key.
+
+The gateway decides what the run's identity may use and logs each call, and no credential of another system is in the
+server, where every use case could read it. All of the reasons, and the recorded exception for a system that can't be
+put behind the gateway in time, are in [the architecture](../docs/architecture.md#one-way-out). When a use case needs a
+system that the gateway doesn't have, ask the gateway's owners for the connector, and say what a workflow needs of it:
+a structured result with an output schema, tools that take a batch, and writes that are safe to repeat.
 
 ## Good to know
 
@@ -112,10 +142,19 @@ on, listed in [`pyproject.toml`](../apps/agent-chat/pyproject.toml).
 - **Agents are not found here yet.** A use case's agent definitions are meant to live in its folder too, but the server
   reads agents' files only from [`agents/`](../agents) (`AGENTS_DIR`). Until that is built, an agent that a use case
   needs gets its file there: see [agents](../docs/agents.md).
-- **A step calls a model with `complete`** from `agent_chat.gateways`: no tools, no stream and no trace, and the step
-  counts the tokens with `context.add_usage`. A use case holds no model key of its own.
-- **A step can't call a gateway tool through the platform yet.** The MCP gateway's client serves the orchestrator's
-  agents so far; the first use case that needs it adds what it needs to `agent_chat.gateways`.
+- **A step calls a model with `complete`** from `agent_chat.gateways`: no tools and no stream, and the step counts the
+  tokens with `context.add_usage`. A use case holds no model key of its own.
+- **A step calls a gateway tool with `await context.call_tool(name, arguments)`**, and gets the tool's structured
+  result where it gives one, else its text. The gateway is shown the credential of what the run runs as: the
+  workflow's service identity's key, or without one the gateway key of the program that started it (`API_GATEWAY_KEYS`).
+  A run without a credential fails the step at once and says so, which includes every run that runs as a person, and so
+  does a tool that identity isn't granted. A step
+  that writes more than once makes each write inside `context.once`, so that each has an idempotency key of its own.
+  How a connector uses the key, what the errors are, and what a call costs at the gateway, is under
+  [the workflow runner](../docs/architecture.md#the-workflow-runner).
+- **Both kinds of call are recorded** with the attempt that made them, with what was sent and what came back:
+  `GET /api/runs/<id>?trace=true`, for admins and the person who started the run, not for programs. So a
+  secret or personal data that a step puts into a prompt or a tool's arguments is stored until the run is deleted.
 - **A step that does many things of one kind keeps each with `context.once`**, so that another attempt, also after a
   restart, does only what is left: see [after a restart](../docs/architecture.md#after-a-restart).
 - **Values that decide what a run delivers are settings files** in the folder, declared on the workflow with

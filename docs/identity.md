@@ -19,14 +19,14 @@ Nobody asks as the third kind of identity. It is only what a workflow's runs run
 |---|---|---|---|
 | Person, web chat | `service-key` (default) | the agent's key, `MCP_KEY_*` | the agent's service account, the same for everyone |
 | Person, web chat | `person-assertion` | a short-lived token signed by the platform | the person, with the agent named as acting for them |
-| Program, tool API | either | the program's key, from `API_GATEWAY_KEYS` | the program's service account |
+| Program, tool API or [a workflow's step](#in-a-workflows-step) | either | the program's key, from `API_GATEWAY_KEYS` | the program's service account |
 | Program without a key in `API_GATEWAY_KEYS` | either | nothing: no call is made | nobody |
+| Person, [a workflow's step](#in-a-workflows-step) | either | nothing: no call is made | nobody |
 | Person, through the apps data agent | either | whatever nexos.ai sends; the platform isn't involved | the hosted agent's own nexos.ai identity |
 | Workflow run with a service identity | either | the service identity's key, from the variable its workflow names | the workflow's service account, whoever started the run |
 
 The mode is `MCP_GATEWAY_CREDENTIAL`. The platform's own trace of a chat turn records who asked, and a workflow
-run's record who started it. The last row is what the platform chooses for such a run: a workflow's steps have no
-gateway tool call yet ([key per workflow](#key-per-workflow)).
+run's record who started it.
 
 ## Signing in
 
@@ -273,23 +273,6 @@ The header has `kid`, the id of the signing key. The algorithm is ES256.
 - **Wrong settings fail closed.** With a missing or unusable signing setting, the agent fails before calling the gateway.
 - **The email and `sub` come from sign-in**, so they can be up to 12 hours old.
 
-### Key per workflow
-
-For a workflow's run, the key is chosen by what the run runs as
-([`credentials.py`](../apps/agent-chat/src/agent_chat/identity/credentials.py), `_gateway_key`):
-
-| The run runs as | Key |
-|---|---|
-| a service identity | its own, from the variable its workflow names. Never an agent's or a program's |
-| a program | the program's, from `API_GATEWAY_KEYS`, as in its tool API turns |
-| a person | none: the call is refused. A workflow can't name a person to the gateway yet, and an agent's key is everyone's. Such a workflow needs a service identity to reach the gateway |
-
-When there is no key, the step fails with an error that names the variable. No other key is tried. The key goes to the
-gateway only: not to the run's record, a log or an error message.
-
-A workflow's steps can't call a gateway tool through the platform yet. This choice is what such a call will be sent
-with.
-
 ### Key per program
 
 ```mermaid
@@ -311,6 +294,33 @@ sequenceDiagram
 
 The missing gateway key is noticed when the orchestrator first calls a domain agent. A question that needs no agent is
 still answered.
+
+### In a workflow's step
+
+A step calls a gateway tool with `context.call_tool`, with no agent in between. The gateway is shown the credential of
+what the run runs as, in both modes of `MCP_GATEWAY_CREDENTIAL`
+([`credentials.py`](../apps/agent-chat/src/agent_chat/identity/credentials.py), `_gateway_key`):
+
+| The run runs as | The gateway is shown | Without it |
+|---|---|---|
+| a service identity | its own key, from the variable its workflow names | the step fails at once: "no gateway key configured", with the variable's name |
+| a program, by its API key | that program's gateway key, under the key's name in `API_GATEWAY_KEYS`: the same service account as its tool API turns | the step fails at once: "no data access configured" |
+| a person | nothing: a person has no gateway key of their own, and the token that names a person is made for an agent's run | the step fails at once, and says that the workflow needs a service identity |
+
+- **No fallback.** An agent's key is never used for a step, nor another program's or workflow's. Nothing is sent to the
+  gateway for a run without a credential.
+- **The key goes to the gateway only:** not to the run's record, a log or an error message.
+- **Each call opens its own connection**, whose requests all carry the id of the call's span: see
+  [joining a trace](operations.md#joining-a-trace-to-the-gateways-usage-log). The span's `gatewayCredential` is
+  `service-key`.
+- **A `401`** fails the call with "the platform's credential for the run's identity was not accepted", and a `5xx` with
+  the gateway's error and status: the step may be tried again. A `403` ends the step at once (`GiveUp`): "the run's
+  identity is not granted the tool", with the gateway's error and status. The credential is left out of every error.
+- **What the identity may use is the gateway's to decide.** Before each call the platform lists the tools the gateway
+  offers that identity; a tool not among them ends the step at once, with the same message, and is never called.
+
+So a workflow without a service identity can call gateway tools only when a program starts it. A person who starts one
+by hand gets the error at the first tool call.
 
 ## What the tool API can and can't do
 

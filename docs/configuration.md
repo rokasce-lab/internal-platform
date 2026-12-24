@@ -21,7 +21,7 @@ runs, copy [`.env.example`](../apps/agent-chat/.env.example) to `.env.local`.
 | `ADMIN_EMAILS` | people who see every conversation, trace and run, edit prompts, start workflows and delete their runs. They must be allowed to sign in too | none | no | `ana@example.com,bo@example.com` |
 | `INVENTORY_READERS` | people who may also read the [lists of agents and workflows](agents.md#the-inventory), without any other admin right. They must be allowed to sign in too | none: admins only | no | `sam@example.com` |
 | `API_KEYS` | the keys of programs, `name:key`, for the tool API, for starting the workflows that name the key and for reading the runs the key started | none: every program is refused | **yes** | `evals:<long random string>` |
-| `API_GATEWAY_KEYS` | the gateway key of each program, by its name in `API_KEYS` | none: programs get no data | **yes** | `evals:mcpk_...` |
+| `API_GATEWAY_KEYS` | the gateway key of each program, by its name in `API_KEYS`: for its tool API turns, and for the gateway tools that the steps of workflow runs that run as the program call | none: programs get no data | **yes** | `evals:mcpk_...` |
 | `APP_URL` | the app's public address, used in the tool API's `traceUrl` and `pollUrl` | `https://internal-platform.internal.example` | no | `http://localhost:3000` |
 | `DATA_DIR` | the folder of the SQLite file | `./data`; `/data` in the image and `.env.example` | no | `/data` |
 | `AGENTS_DIR` | the folder with the [agents' files](agents.md), read at startup | `../../agents`, from where the server is started; `/app/agents` in the image | no | `/app/agents` |

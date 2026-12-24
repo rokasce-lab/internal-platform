@@ -2,11 +2,12 @@
 
 A workflow is an ordered list of named async functions. Each gets the run's parameters and the results of the steps before
 it, and returns something JSON can hold. What a step returned is stored before the next one starts, so a run that a
-restart cut short goes on from its first unfinished step.
+restart cut short goes on from its first unfinished step. The model and gateway tool calls that a step makes through the
+platform are recorded with the attempt that made them.
 
-That step then runs again, and so does one that is retried: a step with an effect elsewhere (an email, a CRM record) should
-send its idempotency key along, or look for the effect first. A step that does many things of one kind can have each
-stored as it is done, so that only what is left is done again (StepContext.once).
+That step then runs again, and so does one that is retried: a step with an effect elsewhere (an email, a CRM record)
+relies on the idempotency key that StepContext.call_tool sends, or looks for the effect first. A step that does
+many things of one kind can have each stored as it is done, so that only what is left is done again (StepContext.once).
 
 A workflow can declare settings: files in its use case's folder, checked when it is registered and copied onto every run
 with their version. Its steps get that copy, in every attempt and after a restart (context/workflow_settings.py).
@@ -24,15 +25,17 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from ..context.workflow_settings import Loaded, Settings, SettingsError, load
 from ..core import db, settings
 from ..core.messages import clean
-from ..core.tracer import error_text
+from ..core.tracer import error_text, first_error, step_attempt
+from ..gateways import mcp
 from ..identity import auth
-from ..identity.credentials import RunsAs, ServiceIdentity, StartedBy
+from ..identity.credentials import NoDataAccess, RunsAs, ServiceIdentity, StartedBy
 from . import manifests, runs
 from .manifests import DomainAgent
 
@@ -45,6 +48,9 @@ MAX_INTERRUPTIONS = 3
 """A step that was cut short by this many restarts isn't tried again: it may be what brings the server down."""
 
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
+
+_item_key: ContextVar[str | None] = ContextVar("item_key", default=None)
+"""The idempotency key of the item that `once` is making, for the tool calls made for it."""
 
 
 class GiveUp(Exception):
@@ -65,14 +71,37 @@ class StepContext:
         """Adds to the run's totals at once, so what a failed attempt used counts too."""
         db.add_usage(self.run_id, input_tokens, output_tokens)
 
+    async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+        """Calls a tool of the MCP gateway, which is how a step reaches any system but a model. The gateway is shown
+        the credential of what the run runs as, and decides what that identity may use. Returns the tool's structured
+        result where it gives one, else its text. The call is recorded with this attempt.
+
+        A tool that says it failed raises ToolError (agent_chat.gateways). Whether that is about this one call or about
+        the service is the step's to say: caught, the step goes on; left alone, it fails the attempt like any error, and
+        so does a gateway that can't be reached. GiveUp when what the run runs as has no credential for the gateway
+        (nobody else's is used instead), and when that identity is not granted the tool: another attempt can't change
+        either. Each call is sent an idempotency key as `idempotencyKey` in the request's `_meta`: inside `once`, the
+        item's; else the step's. So a step that writes more than once makes each write inside `once`. What a connector
+        does with the key is in docs/architecture.md, "Written once" under the workflow runner."""
+        try:
+            return await mcp.call_tool(self.runs_as, name, arguments or {}, _item_key.get() or self.idempotency_key)
+        except (NoDataAccess, mcp.NotGranted) as error:
+            raise GiveUp(str(error)) from None
+
     async def once(self, item: str, make: Callable[[], Awaitable[Any]]) -> Any:
         """For a step that does many things of one kind, such as a model call per article: what `make` returned for
         this item is stored at once, and another attempt at the step, also after a restart, gets that back instead of
         calling `make` again. The item's name must be the same in every attempt, and its result JSON like a step's.
-        What `make` raises is the step's to handle: nothing is stored then."""
+        What `make` raises is the step's to handle: nothing is stored then. The gateway tools that `make` calls are sent
+        this item's idempotency key."""
         key = f"{self.idempotency_key}:{item}"
         if (stored := db.step_item(key)) is None:
-            stored = db.keep_step_item(key, self.run_id, _as_json(await make(), f"The result of {item}"))
+            token = _item_key.set(key)
+            try:
+                made = await make()
+            finally:
+                _item_key.reset(token)
+            stored = db.keep_step_item(key, self.run_id, _as_json(made, f"The result of {item}"))
         return json.loads(stored)
 
 
@@ -285,7 +314,8 @@ async def _do(
         limit = asyncio.timeout(step.timeout_s)
         try:
             async with limit:
-                result = await step.run(context)
+                with step_attempt(run["id"], id):
+                    result = await step.run(context)
             output = _as_json(result, "The step's result")
         except (Exception, asyncio.CancelledError) as error:
             # The server is stopping, whatever error the step made of that. Otherwise something the step waited for was
@@ -295,7 +325,7 @@ async def _do(
             text = f"timed out after {step.timeout_s:g} s" if limit.expired() else error_text(error)[:MAX_ERROR]
             db.finish_step(id, "failed", None, text)
             failures.append(text)
-            if isinstance(error, GiveUp):
+            if isinstance(first_error(error), GiveUp):
                 break
         else:
             db.finish_step(id, "succeeded", output, None)

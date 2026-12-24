@@ -9,11 +9,10 @@ import pytest
 MAY_IMPORT = {
     "core": set(),
     "identity": {"core"},
-    "connectors": {"core", "identity"},
     "gateways": {"core", "identity"},
     "context": {"core", "identity"},
-    "run": {"core", "identity", "connectors", "gateways", "context"},
-    "entrypoints": {"core", "identity", "connectors", "gateways", "context", "run"},
+    "run": {"core", "identity", "gateways", "context"},
+    "entrypoints": {"core", "identity", "gateways", "context", "run"},
 }
 
 LOAD_LAYER = """

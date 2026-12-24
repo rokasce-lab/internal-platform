@@ -46,6 +46,7 @@ flowchart LR
   program -->|starts a workflow, reads its run| wf
   wf -->|runs and steps| db
   wf -->|"a step's model calls"| nexos
+  wf -->|"a step's tool calls"| gw
 ```
 
 Left out to keep it readable: the domain agents call the nexos.ai models too, and their work is also traced in SQLite.
@@ -54,7 +55,7 @@ Left out to keep it readable: the domain agents call the nexos.ai models too, an
 |---|---|---|
 | OpenID Connect provider | signing people in | `OIDC_*` |
 | nexos.ai models | every model call, through its OpenAI-compatible API | `NEXOS_API_URL`, `NEXOS_API_KEY`, `NEXOS_MODEL_ID` |
-| MCP gateway | the data tools of the domain agents | `MCP_*`, `API_GATEWAY_KEYS` |
+| MCP gateway | the data tools of the domain agents, and every tool that a workflow's step calls | `MCP_*`, `API_GATEWAY_KEYS` |
 | Apps data agent | an agent hosted in nexos.ai, called over HTTP | `NEXOS_APPS_AGENT_ID`, `NEXOS_AGENT_API_KEY` |
 | business-context-service | a separate service, whose admin page is served here | `BUSINESS_CONTEXT_*` |
 
@@ -73,7 +74,6 @@ flowchart TB
     run["run<br/>agent loop, orchestrator, chat turns,<br/>workflow runner, agents' files and prompts"]
     ctx["context<br/>business-context pass-through,<br/>workflow settings"]
     gw["gateways<br/>MCP gateway client, model gateway client"]
-    con["connectors<br/>none yet"]
     id["identity<br/>sign-in, sessions, API keys,<br/>what the gateway is shown"]
     core["core<br/>settings, database, traces, message format"]
   end
@@ -84,27 +84,23 @@ flowchart TB
   run --> gw
   run --> id
   run --> ctx
-  run -.-> con
   gw --> id
   ctx --> id
-  con -.-> id
   id --> core
   uc --> run
   uc --> gw
-  uc -.-> con
 ```
 
-An arrow means "imports". A dotted one is allowed and not used yet. Left out to keep it readable: every layer may
-import `core`, `entrypoints` may import every layer below it, and `main.py` may import them all. Nothing imports
-upwards: `core` imports no layer, and only `main.py` imports `entrypoints`.
+An arrow means "imports". Left out to keep it readable: every layer may import `core`, `entrypoints` may import
+every layer below it, and `main.py` may import them all. Nothing imports upwards: `core` imports no layer, and only
+`main.py` imports `entrypoints`.
 
 | Layer | What it owns | May import |
 |---|---|---|
 | `entrypoints` | where requests come in: the web chat and the tool API, the run and workflow endpoints, sign-in, conversations and traces, the admin endpoints, the pages' files | every other layer |
-| `run` | doing the work: the agent loop, the orchestrator and its turns, chat turns that outlive their requests, the workflow runner and its records, loading the use cases, and what the agents are (files, prompts, inventory) | `core`, `identity`, `context`, `gateways`, `connectors` |
+| `run` | doing the work: the agent loop, the orchestrator and its turns, chat turns that outlive their requests, the workflow runner and its records, loading the use cases, and what the agents are (files, prompts, inventory) | `core`, `identity`, `context`, `gateways` |
 | `context` | the business context: the pass-through to business-context-service, route included, and the reader of a workflow's settings, which checks them and gives them a version | `core`, `identity` |
-| `gateways` | the clients of the MCP gateway and of the model gateway (nexos.ai: models and the agents hosted there), and the one plain model call that a workflow's step makes (`complete`) | `core`, `identity` |
-| `connectors` | clients for systems reached directly, not through a gateway. [None yet](../apps/agent-chat/src/agent_chat/connectors/README.md) | `core`, `identity` |
+| `gateways` | every connection that a run's work makes out of the platform: the clients of the MCP gateway and of the model gateway (nexos.ai: models and the agents hosted there), the one plain model call that a workflow's step makes (`complete`), and the call of a gateway tool behind a step's `context.call_tool` | `core`, `identity` |
 | `identity` | who is asking and as whom the platform acts: sign-in, sessions, the allowlists, API keys, the token naming a person, who started a run and what it runs as, a workflow's service identity, the gateway key for whoever asks or whatever a run runs as | `core` |
 | `core` | what every layer uses: settings, the database, traces, the format of stored and streamed messages | no layer |
 
@@ -117,9 +113,44 @@ because undoing them is more than moving code:
 - `run/loop.py` still opens the connection to the model gateway itself; `gateways/model.py` makes the calls on it.
   `complete`, the call for a workflow's step, opens its own.
 
-A use case imports from the platform only what `agent_chat.run`, `agent_chat.gateways` and `agent_chat.connectors` name
-in their `__all__`. That is a convention, checked in review. The server imports the use cases when it starts: see
+A use case imports from the platform only what `agent_chat.run` and `agent_chat.gateways` name in their `__all__`. That
+is a convention, checked in review. The server imports the use cases when it starts: see
 [use_cases/](../use_cases/README.md).
+
+### One way out
+
+> **Use-case code never opens a connection of its own. It reaches a model with `complete` and every other system with
+> `context.call_tool`, as the run's identity.**
+
+So every system that a workflow needs is a **connector**: a backend behind the MCP gateway that holds that system's
+credential. Connectors are built and run with the gateway, not in this repo. There is no `connectors` layer here: the
+package of that name, which was kept empty for clients of systems reached directly, was removed when this rule was
+decided (December 2026).
+
+The platform itself reaches four things directly, each from the layer that owns it: the sign-in provider (`identity`),
+the two gateways (`gateways`) and business-context-service (`context`).
+
+Why the rule:
+
+1. **A credential in this process is readable by every use case.** A use case is code in the server
+   ([what the design trusts](security-review.md#what-the-design-trusts)). Behind the gateway a system's credential never
+   enters the process: the connector holds it, and the server holds only its own keys for the two gateways.
+2. **The gateway grants tools per identity and logs every call.** A direct client has neither, so each one would need
+   its own access rules and its own log.
+3. **A workflow without a model fits unchanged.** A gateway tool is a name and arguments; calling it needs no model.
+4. **Text from outside can steer a request.** A web fetch made from this process could be pointed at whatever else the
+   pod can reach. A connector that is isolated from the rest is the safer place for it.
+
+What the rule costs: every new system needs a connector from the gateway's owners, and the gateway has to be fit for
+unattended daily jobs.
+
+**Exceptions are recorded.** A direct client is allowed only where the rule can't be met: the gateway's owners can't
+deliver a connector within about two weeks of a use case needing it, the payloads are ones that MCP carries badly, such
+as large files, the volume is above the gateway's limit, or a daily job would depend on a gateway that is still a
+sandbox. Such a client is a change to the platform, reviewed on its own and written down here with its owner and an end
+date. It is a client and nothing else, reads its address and credential from the settings, never from an argument, names
+them in `.env.example` and [configuration.md](configuration.md), and is added to
+[the inventory](agents.md#the-inventory) that Security reads. There are none.
 
 ### Where the modules went
 
@@ -156,7 +187,6 @@ The layers came from one flat package. Functions kept their names; the modules t
 | `tracer.py` | `core/tracer.py` | traces |
 | `messages.py` | `core/messages.py` | the format of stored and streamed messages |
 | new | `run/use_cases.py` | imports the use cases at startup (`USE_CASES_DIR`) |
-| new | `connectors/` | empty, with a README |
 | new | `context/workflow_settings.py` | reading and checking a workflow's settings |
 
 ## Entry points
@@ -272,6 +302,19 @@ agent: orchestrator
 Requests to the gateway carry the id of their span, so a trace can be joined to the gateway's usage log: see
 [operations.md](operations.md#joining-a-trace-to-the-gateways-usage-log).
 
+A workflow run is no turn, so it has no such tree. Each attempt at one of its steps has its own spans instead, side by
+side: one per model call made with `complete` and one per gateway tool call made with `context.call_tool`.
+
+```
+step: classify, attempt 1
+├── model: one span per call (messages, reply, tokens)
+└── tool: crm_lookup                      a gateway call: arguments and result
+```
+
+They are recorded by the same rules as a turn's: full inputs and outputs, an error in place of the output when the call
+failed, and never a credential. `GET /api/runs/<id>?trace=true` gives them with the run, to admins and to the person
+who started it, not to programs: see [endpoints](#endpoints).
+
 ## Runs and workflows
 
 A **run** is one piece of work that the platform did for someone: a chat turn, or a workflow. Both are rows of the same
@@ -339,8 +382,36 @@ stateDiagram-v2
 - **Starting twice is safe with an idempotency key.** The same caller, workflow and key give the run that exists
   already, also when it has failed or the parameters differ. Without a key, every request starts a new run. Every
   caller has its own keys, also when all runs of the workflow run as one service identity.
-- **A step calls a model with `complete`** from `agent_chat.gateways`: one call with the platform's key, without tools,
-  stream or trace. The step adds the tokens to the run with `context.add_usage`.
+- **A step calls a model with `complete`** from `agent_chat.gateways`: one call with the platform's key, without tools
+  or stream. The step adds the tokens to the run with `context.add_usage`.
+- **A step calls a gateway tool with `await context.call_tool(name, arguments)`**, which is how it reaches any system
+  but a model: see [one way out](#one-way-out). It gets the tool's structured result where the tool gives one, else its
+  text. The result is not checked against the tool's output schema: the step checks what it needs.
+  - *As whom:* the gateway is shown the credential of what the run runs as: the service identity's key, or for a run
+    that runs as a program, that program's in `API_GATEWAY_KEYS`. A run without one, such as one that runs as a person,
+    fails that step at once and says so. No other identity's key is used instead: see
+    [identity.md](identity.md#in-a-workflows-step). A tool that the gateway doesn't list for that identity, and a
+    gateway that refuses it (`403`), also fail the step at once (`GiveUp`), with a message that says the identity is
+    not granted the tool: another attempt would be refused too.
+  - *Written once:* every call carries an idempotency key as `idempotencyKey` in the MCP request's `_meta`, the same
+    in every attempt and after a restart: inside `context.once`, the item's (the step's key and the item's name);
+    else the step's. The contract: a connector that writes keeps each key, for each tool, in one of three states:
+    1. no call with it has written: a call is a fresh try;
+    2. a call with it is still under way: a second call doesn't start another write, it waits for the first call's
+       outcome or fails so that it can be tried again later;
+    3. a call with it has written: the connector doesn't write again and answers with the first call's result.
+
+    A call that failed without writing returns the key to state 1. So a retried write succeeds without being repeated.
+    State 2 matters as a step's time limit (60 s by default) can be shorter than the gateway's wait for a backend: the
+    next attempt may come while the first write is still going on. A step that writes more than once makes each write
+    inside `context.once`.
+  - *When it fails:* a tool that says it failed raises `ToolError` from `agent_chat.gateways`, which the step may catch
+    and go on. Whether the failure is about one item or about the whole service is the step's to say. Any other error,
+    such as a gateway that is down, is raised as the client raises it. Left alone, each fails the attempt, which is
+    tried again like any other.
+  - *What it costs:* each call opens its own gateway session, so it is a handshake, the tool list, the call and a
+    goodbye: six requests against the gateway's limit per key. A step may make calls at once from several tasks.
+- **Both kinds of call are recorded** as spans of the attempt that made them: see [traces](#traces).
 - **A step gets the workflow's settings** as `context.settings[name]`: the run's copy, checked again for each
   attempt. See [a workflow's settings](#a-workflows-settings).
 - **A step can keep its parts one by one.** `await context.once(item, make)` stores what `make` returned for this item
@@ -393,8 +464,9 @@ Agents don't use this: they read their notes through a gateway tool, and a turn'
 When the server starts, it goes on with every workflow run that is still `queued` or `running`. Steps that succeeded are
 not repeated; their stored results are used. The step that was cut short is marked `interrupted` and **runs again from
 its beginning**, which doesn't count as one of its attempts. So a step with an effect in another system must not assume
-that it is the first try: it should send its idempotency key along, or check first. The key is the same in every
-attempt. What the step did with `context.once` before it was cut short is not done again: it gets the stored results.
+that it is the first try. `context.call_tool` sends an idempotency key along, the same in every attempt; a tool that
+ignores the key needs a check first. What the step did with `context.once` before it was cut short is not done again: it
+gets the stored results.
 
 A run fails instead of going on when:
 
@@ -411,7 +483,7 @@ A run fails instead of going on when:
 | Request | For | Answer |
 |---|---|---|
 | `GET /api/runs?kind=&status=` | signed-in people: the runs they started; admins: everyone's | the newest 200, without parameters, context and steps |
-| `GET /api/runs/<id>` | the same, and programs: the runs that their API key started | the run with its parameters, the settings it was given (`context`), and every attempt at its steps, with each step's result; else `404` |
+| `GET /api/runs/<id>` | the same, and programs: the runs that their API key started | the run with its parameters, the settings it was given (`context`), and every attempt at its steps, with each step's result; else `404`. With `?trace=true`, each attempt also has `spans`: the model and gateway tool calls it made; a program gets `403` for that |
 | `POST /api/workflows/<name>/runs` | admins and the people the workflow names, from the platform's own pages; programs whose API key the workflow names | `202` with `runId` and `status`; `200` for a run that exists already; `400` for parameters that are too large; `404` for a workflow that doesn't exist or that the caller may not start |
 | `GET /api/workflows` | admins and `INVENTORY_READERS` | every registered workflow: its version and steps, what it runs as, and who may start it. See [the inventory](agents.md#the-inventory) |
 | `DELETE /api/runs/<id>` | admins, from the platform's own pages | `200` once the workflow run and its steps are deleted; `409` while it is queued or running; `404` for a chat turn's run, which is deleted with its conversation |
@@ -466,6 +538,7 @@ erDiagram
   turns |o--o| runs : "a chat turn's"
   runs ||--o{ steps : "has"
   runs ||--o{ step_items : "has"
+  steps ||--o{ step_spans : "has"
   conversations {
     text id PK
     text owner "email, or api:name"
@@ -544,6 +617,20 @@ erDiagram
     text output "JSON"
     bigint created_at
   }
+  step_spans {
+    text id PK "for a tool call, also the request id"
+    text step_id FK "the attempt"
+    integer position "1 is the attempt's first call"
+    text kind "model, tool"
+    text name "the model, or the tool"
+    text status "running, ok, error"
+    text input "JSON"
+    text output "JSON"
+    text attrs "JSON"
+    text error
+    bigint started_at
+    bigint ended_at
+  }
   prompt_versions {
     integer id PK
     text key "agent and field"
@@ -555,8 +642,8 @@ erDiagram
 ```
 
 Times are milliseconds since 1970 (UTC). Deleting a conversation deletes its turns, their spans and their runs. Deleting
-a workflow run deletes its steps and their items. `parent_id` is not a declared foreign key. `prompt_versions` has no
-link in the schema either: a trace names the versions in its attributes.
+a workflow run deletes its steps, their items and their spans. `parent_id` is not a declared foreign key.
+`prompt_versions` has no link in the schema either: a trace names the versions in its attributes.
 
 ## Limits of the current deployment
 
@@ -567,6 +654,6 @@ link in the schema either: a trace names the versions in its attributes.
 - **A restart ends running turns.** They are marked as failed, with "the server restarted during this turn". Workflow
   runs [go on](#after-a-restart).
 - **`DATA_DIR` must be persistent.** In the vibe environment only `/data` is.
-- **Nothing is cleaned up.** Conversations and traces stay until someone deletes the conversation, and workflow runs
-  until an admin deletes them.
+- **Nothing is cleaned up.** Conversations and traces stay until someone deletes the conversation, and workflow runs,
+  with the spans of their steps, until an admin deletes them.
 - **One image per repo.** The vibe environment deploys one, so the server's image also holds the pages.

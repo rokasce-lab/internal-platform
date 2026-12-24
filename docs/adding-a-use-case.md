@@ -161,6 +161,10 @@ Treat the reply as something from outside. The example asks for a JSON object, a
 asked for ([`checks/verdicts.py`](../use_cases/partnerships_news/checks/verdicts.py)), gives the model one more try, and
 then records the article as unclassified instead of failing the run.
 
+Any other system is reached with `await context.call_tool(name, arguments)`, a tool of the MCP gateway, and never with
+a client of the use case's own: see [one way out](../use_cases/README.md#one-way-out). The example needs none: its news
+source is a question to a model.
+
 ### 6. Keep the data and the settings where they can be found
 
 - **A value or a list that decides what a run delivers is a settings file**, not a constant in code or text in a
@@ -214,8 +218,9 @@ checked against the real thing. Add its environment variables to `.env.example`.
 ## When the platform lacks something
 
 A use case changes nothing in `agent_chat`. When it needs something that the platform doesn't offer, that is a change
-to the platform, reviewed on its own, and its name goes into the `__all__` of `agent_chat.run`, `agent_chat.gateways`
-or `agent_chat.connectors`. The first use case needed four, which every later one now has:
+to the platform, reviewed on its own, and its name goes into the `__all__` of `agent_chat.run` or
+`agent_chat.gateways`. A system that the MCP gateway doesn't have is no such change: it is a connector, asked of the
+gateway's owners. The first use case needed four changes, which every later one now has:
 
 | Needed for | Added to the platform |
 |---|---|
