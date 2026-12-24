@@ -69,7 +69,8 @@ class World:
         self.person = "ana@example.com"  # who is signed in at the provider
         self.claims: dict[str, Any] = {}  # instead of the ID token's usual ones; None leaves one out
         self.signing: dict[str, Any] = {}  # instead of jwt.encode's usual arguments
-        self.discovery: dict[str, Any] = {}  # instead of the document's usual entries
+        self.user_info: dict[str, Any] = {}  # instead of the UserInfo endpoint's usual claims; None leaves one out
+        self.discovery: dict[str, Any] = {}  # instead of the document's usual entries; None leaves one out
         self.provider_status = 0  # an error for every call
         self.codes: dict[str, dict[str, str]] = {}  # what the browser was sent with, by the code it got
 
@@ -154,8 +155,17 @@ async def discovery(request: Request) -> dict[str, Any]:
         "authorization_endpoint": f"{issuer}/authorize",
         "token_endpoint": f"{issuer}/token",
         "jwks_uri": f"{issuer}/keys",
+        "userinfo_endpoint": f"{issuer}/userinfo",
     }
-    return usual | world.discovery
+    return {name: value for name, value in (usual | world.discovery).items() if value is not None}
+
+
+@app.get("/sso/userinfo")
+async def user_info(request: Request) -> Response:
+    if request.headers.get("authorization") != "Bearer an-access-token":
+        return JSONResponse({"error": "invalid_token"}, 401)
+    usual = {"sub": f"id-of-{world.person}", "email": world.person, "email_verified": True}
+    return JSONResponse({name: value for name, value in (usual | world.user_info).items() if value is not None})
 
 
 @app.get("/sso/keys")
@@ -201,7 +211,8 @@ async def token(request: Request) -> Response:
     }
     claims = {name: value for name, value in (usual | world.claims).items() if value is not None}
     signing = {"key": KEY, "algorithm": "RS256", "headers": {"kid": "key-1"}} | world.signing
-    return JSONResponse({"access_token": "unused", "token_type": "Bearer", "id_token": jwt.encode(claims, **signing)})
+    id_token = jwt.encode(claims, **signing)
+    return JSONResponse({"access_token": "an-access-token", "token_type": "Bearer", "id_token": id_token})
 
 
 app.mount("/", gateway.streamable_http_app())  # at /mcp

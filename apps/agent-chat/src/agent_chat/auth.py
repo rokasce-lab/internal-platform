@@ -91,7 +91,7 @@ def start_session(request: Request, response: Response, person: oidc.Person) -> 
 
 def current_user(request: Request) -> User | None:
     session = _kept(request, COOKIE)
-    # Another OIDC_ALLOWED_DOMAIN ends the sessions of everyone else at their next request.
+    # Taking someone out of OIDC_ALLOWED_EMAILS or OIDC_ALLOWED_DOMAIN ends their session at their next request.
     if not session or not oidc.allowed(session["email"]):
         return None
     email = session["email"]

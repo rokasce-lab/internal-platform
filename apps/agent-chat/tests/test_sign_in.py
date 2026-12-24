@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -107,19 +108,74 @@ def test_only_a_verified_email_of_the_allowed_domain(
         {"email": "ana@sub.example.com"},
         {"email": "ana@example.com@other.test"},
         {"email": "ana@notexample.com"},
-        {"email": None},
+        {"email": ""},
         {"email_verified": False},
-        {"email_verified": None},
     ):
         world.claims = claims
         assert problem(visitor.get(to_the_provider(visitor))) == "refused", claims
 
     world.claims = {}
-    monkeypatch.setenv("OIDC_ALLOWED_DOMAIN", "")  # everyone the provider lets in
+    sign_in(visitor)
+    monkeypatch.setenv("OIDC_ALLOWED_DOMAIN", "other.test")
+    assert visitor.get("/api/conversations").status_code == 401
+
+
+def test_the_people_on_the_list_may_sign_in_until_they_are_taken_off(
+    visitor: httpx.Client, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OIDC_ALLOWED_EMAILS", "bo@third.test, Ana@Other.test")
+    sign_in(visitor)  # the domain counts beside the list
     sign_in(visitor, "ana@other.test")
     assert visitor.get("/api/conversations").json()["email"] == "ana@other.test"
-    monkeypatch.setenv("OIDC_ALLOWED_DOMAIN", "example.com")
+    world.person = "eve@other.test"
+    assert problem(visitor.get(to_the_provider(visitor))) == "refused"
+
+    assert visitor.get("/api/conversations").status_code == 200
+    monkeypatch.setenv("OIDC_ALLOWED_EMAILS", "bo@third.test")
     assert visitor.get("/api/conversations").status_code == 401
+
+
+def test_nobody_signs_in_while_nobody_is_allowed(
+    visitor: httpx.Client, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from agent_chat import main, runs
+
+    async def nothing() -> None: ...
+
+    async def start() -> None:
+        async with main.lifespan(main.app):
+            pass
+
+    monkeypatch.setattr(runs, "close", nothing)  # the other tests' server shares the runs
+    asyncio.run(start())
+    assert "Nobody can sign in" not in caplog.text
+    monkeypatch.setenv("OIDC_ALLOWED_DOMAIN", "")
+    asyncio.run(start())
+    assert "Nobody can sign in" in caplog.text
+    assert problem(visitor.get(to_the_provider(visitor))) == "refused"
+    assert visitor.get("/api/conversations", headers=session()).status_code == 401
+
+
+@pytest.mark.parametrize("missing", ["email", "email_verified"])
+def test_a_thin_id_token_leaves_the_email_to_user_info(visitor: httpx.Client, world: World, missing: str) -> None:
+    world.claims = {missing: None}
+    sign_in(visitor)
+    assert visitor.get("/api/conversations").json()["email"] == "ana@example.com"
+    visitor.post("/api/logout")
+
+    for user_info, reason in (
+        ({"sub": "id-of-someone-else"}, "failed"),
+        ({"sub": None}, "failed"),
+        ({"email": None}, "refused"),
+        ({"email": "ana@other.test"}, "refused"),
+        ({"email_verified": None}, "refused"),
+        ({"email_verified": False}, "refused"),
+    ):
+        world.user_info = user_info
+        assert problem(visitor.get(to_the_provider(visitor))) == reason, user_info
+
+    world.user_info, world.discovery = {}, {"userinfo_endpoint": None}
+    assert problem(visitor.get(to_the_provider(visitor))) == "refused"
 
 
 def test_the_answer_counts_once_and_only_in_the_browser_that_asked(visitor: httpx.Client) -> None:
@@ -128,7 +184,8 @@ def test_the_answer_counts_once_and_only_in_the_browser_that_asked(visitor: http
     with httpx.Client(base_url=visitor.base_url) as elsewhere:
         assert problem(elsewhere.get(back)) == "failed"
     assert problem(visitor.get(back.replace(state, "another"))) == "failed"
-    assert problem(visitor.get(back)) == "failed"  # that ended the attempt
+    assert visitor.get(back).headers["location"] == "/"  # that left the attempt as it was
+    visitor.post("/api/logout")
 
     back = to_the_provider(visitor)
     attempt = visitor.cookies["agent_chat_sign_in"]
@@ -137,6 +194,14 @@ def test_the_answer_counts_once_and_only_in_the_browser_that_asked(visitor: http
     assert problem(visitor.get(back)) == "failed"
     replayed = {"cookie": f"agent_chat_sign_in={attempt}"}
     assert problem(visitor.get(back, headers=replayed)) == "failed"  # the provider refuses the code
+
+
+def test_an_older_tabs_answer_leaves_the_newer_sign_in(visitor: httpx.Client) -> None:
+    older, newer = to_the_provider(visitor), to_the_provider(visitor, next="/debug")
+    state = parse_qs(urlsplit(older).query)["state"][0]
+    assert problem(visitor.get(older)) == "failed"
+    assert problem(visitor.get("/api/login/callback", params={"error": "access_denied", "state": state})) == "failed"
+    assert visitor.get(newer).headers["location"] == "/debug"
 
 
 def test_a_sign_in_under_way_expires_and_is_no_session(visitor: httpx.Client) -> None:
@@ -152,8 +217,8 @@ def test_the_provider_says_no_or_nothing(
     visitor: httpx.Client, world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     for error, reason in (("access_denied", "refused"), ("server_error", "failed")):
-        visitor.get("/api/login", params={"next": "/debug"})
-        answer = visitor.get("/api/login/callback", params={"error": error, "state": "s"})
+        state = parse_qs(urlsplit(to_the_provider(visitor, next="/debug")).query)["state"][0]
+        answer = visitor.get("/api/login/callback", params={"error": error, "state": state})
         assert problem(answer) == reason
         assert answer.headers["location"].endswith("&next=%2Fdebug")
 

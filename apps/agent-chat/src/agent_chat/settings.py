@@ -49,5 +49,10 @@ def sign_in() -> SignIn:
 
 
 def sign_in_domain() -> str:
-    """The one email domain that may sign in; "" when everyone the provider lets in may."""
+    """The one email domain whose people may all sign in, or ""."""
     return optional("OIDC_ALLOWED_DOMAIN").lower().removeprefix("@")
+
+
+def sign_in_emails() -> set[str]:
+    """The people who may sign in whatever their domain."""
+    return {email.lower() for email in names("OIDC_ALLOWED_EMAILS")}

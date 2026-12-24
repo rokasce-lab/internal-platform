@@ -53,6 +53,8 @@ class Headers:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+    if not settings.sign_in_emails() and not settings.sign_in_domain():
+        log.warning("Nobody can sign in: neither OIDC_ALLOWED_EMAILS nor OIDC_ALLOWED_DOMAIN is set")
     yield
     await runs.close()
 
@@ -86,15 +88,17 @@ async def login(request: Request, next: str | None = None) -> Response:
 
 @app.get("/api/login/callback")
 async def login_callback(request: Request, state: str = "", code: str = "", error: str = "") -> Response:
-    """OIDC_REDIRECT_URL: the provider's answer, good once and only in the browser that asked."""
+    """OIDC_REDIRECT_URL: the provider's answer, good once and only in the browser that asked. An answer to another
+    sign-in, such as an older tab's, leaves the one under way as it is."""
     attempt, target = auth.current_attempt(request) or (None, "/")
+    if not attempt or not attempt.answered_by(state):
+        problem = oidc.SignInError("failed", "not the sign-in this browser has under way, or it took too long")
+        return _to_sign_in_page(problem, target)
     try:
-        if not attempt:
-            raise oidc.SignInError("failed", "this browser has no sign-in under way, or it took too long")
         if error or not code:
             reason = "refused" if error == "access_denied" else "failed"
             raise oidc.SignInError(reason, f"the provider answered error={error!r}")
-        person = await oidc.finish(attempt, state, code)
+        person = await oidc.finish(attempt, code)
         response = RedirectResponse(target, 303)
         auth.start_session(request, response, person)
     except oidc.SignInError as problem:

@@ -20,8 +20,8 @@ from . import settings
 # Signatures made with a private key only: "none", or HS256 with the public key as the secret, never counts.
 ALGORITHMS = ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"]
 CLOCK_SKEW_S = 60
-# At most three requests are made for one of the browser's, which the vibe environment's proxy cuts at ~15 s.
-TIMEOUT_S = 4
+# At most four requests are made for one of the browser's, which the vibe environment's proxy cuts at ~15 s.
+TIMEOUT_S = 3
 
 
 @dataclass(frozen=True)
@@ -31,6 +31,9 @@ class Attempt:
     state: str
     nonce: str
     verifier: str
+
+    def answered_by(self, state: str) -> bool:
+        return hmac.compare_digest(state.encode(), self.state.encode())
 
 
 @dataclass(frozen=True)
@@ -67,35 +70,36 @@ async def begin() -> tuple[str, Attempt]:
     return f"{endpoint}{'&' if '?' in endpoint else '?'}{urlencode(query)}", attempt
 
 
-async def finish(attempt: Attempt, state: str, code: str) -> Person:
-    """Who signed in, once everything the provider said checks out."""
-    if not hmac.compare_digest(state.encode(), attempt.state.encode()):
-        raise SignInError("failed", "the state is not the one this browser was sent with")
+async def finish(attempt: Attempt, code: str) -> Person:
+    """Who signed in, once everything the provider said checks out. The caller has matched the answer's state."""
     config = settings.sign_in()
     async with httpx.AsyncClient(timeout=TIMEOUT_S) as client:
         provider = await _discover(client, config.issuer)
-        token = await _id_token(client, provider["token_endpoint"], config, code, attempt.verifier)
+        tokens = await _tokens(client, provider["token_endpoint"], config, code, attempt.verifier)
         keys = await _json(client, "GET", provider["jwks_uri"])
-    claims = _checked(token, keys, config)
-    if not hmac.compare_digest(str(claims.get("nonce", "")).encode(), attempt.nonce.encode()):
-        raise SignInError("failed", "the ID token has another sign-in's nonce")
+        claims = _checked(tokens["id_token"], keys, config)
+        if not hmac.compare_digest(str(claims.get("nonce", "")).encode(), attempt.nonce.encode()):
+            raise SignInError("failed", "the ID token has another sign-in's nonce")
+        if claims.get("email") is None or claims.get("email_verified") is None:
+            claims = await _user_info(client, provider, tokens.get("access_token"), claims["sub"])
     return _person(claims)
 
 
 def allowed(email: str) -> bool:
-    """OIDC_ALLOWED_DOMAIN, when set, is the exact domain: not its subdomains."""
+    """On OIDC_ALLOWED_EMAILS, or of exactly OIDC_ALLOWED_DOMAIN (not its subdomains). Neither set: nobody."""
     domain = settings.sign_in_domain()
-    return not domain or email.rpartition("@")[2] == domain
+    return email in settings.sign_in_emails() or (bool(domain) and email.rpartition("@")[2] == domain)
 
 
-async def _json(client: httpx.AsyncClient, method: str, url: str, **request: Any) -> dict[str, Any]:
+async def _json(client: httpx.AsyncClient, method: str, url: str, bearer: str = "", **request: Any) -> dict[str, Any]:
+    headers = {"accept": "application/json"} | ({"authorization": f"Bearer {bearer}"} if bearer else {})
     try:
-        answer = await client.request(method, url, headers={"accept": "application/json"}, **request)
+        answer = await client.request(method, url, headers=headers, **request)
         if answer.is_client_error:  # a code used twice, a wrong secret: the provider says which
             raise SignInError("failed", f"{method} {url}: {answer.status_code} {answer.text[:300]!r}")
         answer.raise_for_status()
         body = answer.json()
-    # The message never has what was sent: the code and the secret stay out of the log.
+    # The message never has what was sent: the code, the secret and the tokens stay out of the log.
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as error:
         raise SignInError("unavailable", f"{method} {url}: {error!r}") from None
     if not isinstance(body, dict):
@@ -114,7 +118,9 @@ async def _discover(client: httpx.AsyncClient, issuer: str) -> dict[str, Any]:
     return provider
 
 
-async def _id_token(client: httpx.AsyncClient, url: str, config: settings.SignIn, code: str, verifier: str) -> str:
+async def _tokens(
+    client: httpx.AsyncClient, url: str, config: settings.SignIn, code: str, verifier: str
+) -> dict[str, Any]:
     form = {
         "grant_type": "authorization_code",
         "code": code,
@@ -123,10 +129,25 @@ async def _id_token(client: httpx.AsyncClient, url: str, config: settings.SignIn
     }
     # client_secret_basic, what a provider expects unless told otherwise; both parts URL-encoded (RFC 6749, 2.3.1).
     secret = httpx.BasicAuth(quote(config.client_id, safe=""), quote(config.client_secret, safe=""))
-    token = (await _json(client, "POST", url, data=form, auth=secret)).get("id_token")
-    if not isinstance(token, str):
+    tokens = await _json(client, "POST", url, data=form, auth=secret)
+    if not isinstance(tokens.get("id_token"), str):
         raise SignInError("failed", "the provider answered without an ID token")
-    return token
+    return tokens
+
+
+async def _user_info(
+    client: httpx.AsyncClient, provider: dict[str, Any], access_token: Any, subject: str
+) -> dict[str, Any]:
+    """The person's claims from the UserInfo endpoint, for a provider that leaves the email out of the ID token."""
+    url = provider.get("userinfo_endpoint")
+    if not isinstance(url, str):
+        raise SignInError("refused", "the ID token lacks email or email_verified, and there is no userinfo_endpoint")
+    if not isinstance(access_token, str) or not access_token:
+        raise SignInError("failed", "the provider answered without an access token")
+    claims = await _json(client, "GET", url, bearer=access_token)
+    if claims.get("sub") != subject:
+        raise SignInError("failed", f"{url} is about {claims.get('sub')!r}, the ID token about {subject!r}")
+    return claims
 
 
 def _checked(token: str, keys: dict[str, Any], config: settings.SignIn) -> dict[str, Any]:
@@ -156,8 +177,8 @@ def _checked(token: str, keys: dict[str, Any], config: settings.SignIn) -> dict[
 def _person(claims: dict[str, Any]) -> Person:
     subject, email = claims["sub"], claims.get("email")
     if not isinstance(email, str) or not email.strip() or claims.get("email_verified") is not True:
-        raise SignInError("refused", f"the ID token of {subject!r} has no verified email (email, email_verified)")
+        raise SignInError("refused", f"the provider gives no verified email for {subject!r} (email, email_verified)")
     email = email.strip().lower()
     if not allowed(email):
-        raise SignInError("refused", f"{email!r} is not of OIDC_ALLOWED_DOMAIN")
+        raise SignInError("refused", f"{email!r} is neither on OIDC_ALLOWED_EMAILS nor of OIDC_ALLOWED_DOMAIN")
     return Person(subject, email)
