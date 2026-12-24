@@ -73,8 +73,7 @@ From the platform, only what these three packages name in their `__all__`, impor
 | `agent_chat.connectors` | clients for systems reached directly | nothing yet |
 
 So `from agent_chat.run import Step` is fine, and `from agent_chat.run.workflows import Step` or anything from
-`agent_chat.core` is not. A test checks every file here
-([`test_layers.py`](../apps/agent-chat/tests/test_layers.py)), with the server's tests.
+`agent_chat.core` is not. This is a convention, checked in review: nothing stops such an import from working.
 
 When a use case needs something that the platform doesn't offer, that is a change to the platform, reviewed on its own:
 the name is added to the package's `__all__`. A use case doesn't reach into the platform's modules instead.

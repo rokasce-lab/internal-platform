@@ -107,15 +107,17 @@ upwards: `core` imports no layer, and only `main.py` imports `entrypoints`.
 | `identity` | who is asking and as whom the platform acts: sign-in, sessions, the allowlists, API keys, the token naming a person, the gateway key for whoever asks | `core` |
 | `core` | what every layer uses: settings, the database, traces, the format of stored and streamed messages | no layer |
 
-Each folder's `__init__.py` says the same, and [`test_layers.py`](../apps/agent-chat/tests/test_layers.py) fails when a
-module imports what its layer may not. Two tangles are left, because undoing them is more than moving code:
+Each folder's `__init__.py` says the same. [`test_layers.py`](../apps/agent-chat/tests/test_layers.py) imports each
+layer's modules in a fresh interpreter and fails when that loads a layer it may not import. Two tangles are left,
+because undoing them is more than moving code:
 
 - `identity` and `gateways` name `run`'s agent definitions in a few signatures. Those imports are for type checking
-  only, which the test allows: the modules never load `run`.
+  only: the modules never load `run`.
 - `run/loop.py` still opens the connection to the model gateway itself; `gateways/model.py` makes the calls on it.
 
 A use case imports from the platform only what `agent_chat.run`, `agent_chat.gateways` and `agent_chat.connectors` name
-in their `__all__`. The server imports the use cases when it starts: see [use_cases/](../use_cases/README.md).
+in their `__all__`. That is a convention, checked in review. The server imports the use cases when it starts: see
+[use_cases/](../use_cases/README.md).
 
 ### Where the modules went
 
