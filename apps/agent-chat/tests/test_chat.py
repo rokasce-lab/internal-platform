@@ -10,9 +10,8 @@ import pytest
 from fastapi import Response
 from standins import World, call
 
-from agent_chat import db, runs
+from agent_chat import db, manifests, runs
 from agent_chat.agents import _say_status, answer_text
-from agent_chat.definitions import DOMAIN_AGENTS
 from agent_chat.messages import for_model
 from agent_chat.tracer import Tracer, error_text
 
@@ -341,9 +340,9 @@ def test_a_gateway_refusal_says_its_status(ana: httpx.Client, world: World, stat
     assert "mcpk_finance" not in json.dumps(ana.get("/api/conversations/c1/trace").json())
 
 
-def test_a_refusal_of_a_request_without_a_credential_says_its_status() -> None:
+def test_a_refusal_of_a_request_without_a_credential_says_its_status(world: World) -> None:
     async def scenario() -> None:
-        check = _say_status(DOMAIN_AGENTS[0], None)
+        check = _say_status(manifests.agents()[0], None)
         refusal = httpx2.MockTransport(lambda request: httpx2.Response(401, text="sign in first"))
         async with httpx2.AsyncClient(transport=refusal, event_hooks={"response": [check]}) as client:
             await client.get("http://gateway.test/mcp")

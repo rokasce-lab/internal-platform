@@ -15,6 +15,7 @@ Backend services are Python; only the pages are TypeScript.
 
 | Page | What it answers |
 |---|---|
+| [Agents](docs/agents.md) | what an agent's file says, how to add one, and the list of all of them for Security |
 | [Architecture](docs/architecture.md) | what the parts are, how a question becomes an answer, what is stored |
 | [Identity](docs/identity.md) | who may sign in and ask, and who the gateway sees |
 | [Configuration](docs/configuration.md) | every setting, the signing key, registering at a sign-in provider |
@@ -32,7 +33,8 @@ This repo was rebuilt from a redacted source export, not cloned from the origina
   `apps/agent-chat/tests` (made-up test strings in the formats the code parses).
 - **Placeholders** for company values not known here: `PLACEHOLDER-GITLAB-PATH` (the GitLab group path of the shared
   build-image component in `.gitlab-ci.yml`, and of this repo above), and an empty `NEXOS_APPS_AGENT_ID` in
-  `apps/agent-chat/.env.example`.
+  `apps/agent-chat/.env.example`. The owner teams in [`agents/`](agents) are `PLACEHOLDER-OWNER-TEAM`, and the data
+  classes there were written from the agents' descriptions: their owners should fill in and confirm them.
 - **To restore from the original repo:** `apps/agent-chat/uv.lock` and `apps/agent-chat-ui/pnpm-lock.yaml` (the
   lockfiles; the `Dockerfile` needs both), `apps/agent-chat-ui/.npmrc` (the private registry's config, which the pages'
   install and the `Dockerfile` need), and the GitLab component path in `.gitlab-ci.yml`.
@@ -61,7 +63,7 @@ Chat page (React, AI SDK's useChat)
        ├─ finance agent        ─┐  in-process; own gateway service account or the person's rights (tool API: the caller's account);
        ├─ nordsec-base agent   ─┴─ tools allowed by backend prefix → MCP gateway
        └─ apps-data agent (nexos.ai, over HTTP; people's turns only)
-Models: nexos.ai, one model for every agent.
+Models: nexos.ai, one model for every agent, unless its file names another.
 ```
 
 | In `apps/agent-chat/src/agent_chat` | |
@@ -70,7 +72,9 @@ Models: nexos.ai, one model for every agent.
 | `main.py` | the app: sign-in, conversations, traces, the pages' files |
 | `chat.py` | asking a question: the page's stream and the tool API |
 | `runs.py` | chat turns that go on when the request is cut |
-| `definitions.py` | what the agents are: default prompts, gateway accounts, allowed tools |
+| `manifests.py` | loads and checks the agents' files in [`agents/`](agents): default prompts, gateway accounts, allowed tools |
+| `inventory.py` | the list of every agent, for admins at `/api/agents` |
+| `definitions.py` | the orchestrator's default prompt |
 | `prompts.py` | the prompts as admins edited them at `/admin/prompts`, with versions |
 | `agents.py` | one turn: the orchestrator calling the domain agents and the external one |
 | `delegation.py` | the signed assertion that names the person to the MCP gateway |
@@ -85,6 +89,7 @@ Models: nexos.ai, one model for every agent.
   - *Data access:* each name in `API_KEYS` needs its own gateway service account, whose key is under the same name in `API_GATEWAY_KEYS`. Without one, a run that needs an agent ends with an error.
   - *Migrating:* `API_KEYS` keeps its format, but its keys used to borrow the agents' accounts. Before deploying, create a gateway service account for each program with the tools it needs, and set `API_GATEWAY_KEYS`. Programs also lose the nexos.ai apps-data agent.
 - **Traces:** every turn is stored with its full contents and shown at `/debug`: people see their own, `ADMIN_EMAILS` see all. Only its owner can ask in a conversation. They [join to the gateway's usage log](docs/operations.md#joining-a-trace-to-the-gateways-usage-log) by request id.
+- **Agents:** one reviewed file each in [`agents/`](agents). A mistake in one, or a missing key, stops the server at startup. See [agents](docs/agents.md).
 - **Prompts:** admins edit them at `/admin/prompts`, with versions. See [prompt versions](docs/architecture.md#prompt-versions).
 - **One pod only:** running turns are kept in memory. See [limits](docs/architecture.md#limits-of-the-current-deployment).
 

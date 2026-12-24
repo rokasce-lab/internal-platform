@@ -1,6 +1,7 @@
 # Security review guide
 
-A short guide for reviewing the identity changes. The full description is in [identity.md](identity.md).
+A short guide for reviewing the identity changes and the agents. The full descriptions are in [identity.md](identity.md)
+and [agents.md](agents.md).
 
 ## What changed
 
@@ -10,6 +11,14 @@ A short guide for reviewing the identity changes. The full description is in [id
 | Tool API's data access | borrowed the agents' service accounts | each API key has its own gateway account, or no data | `agents.py` |
 | Naming the person to the gateway | not possible | optional signed token per person, **off by default** | `delegation.py` |
 | Tracing gateway calls | no shared id | `X-Request-Id` on every gateway request | `agents.py` |
+| What the agents are | defined in the code | one reviewed file each in `agents/`, checked at startup | `manifests.py` |
+
+## The list of agents
+
+`GET /api/agents`, for admins, lists every agent the running server has loaded: its owner team, purpose, model, tool
+prefix and backend, data classes, entry points, the credential the gateway gets, and whether an admin's prompt is used
+instead of the file's. It has no secrets. The fields, and what the list can't tell, are in
+[agents.md](agents.md#the-inventory).
 
 ## What the design trusts
 
@@ -44,6 +53,10 @@ A short guide for reviewing the identity changes. The full description is in [id
 8. **The container runs as root,** so that it can write to `/data` (see the `Dockerfile`).
 9. **Answers can be older than rights.** What an agent once returned stays readable to the conversation's owner after
    they lose access at the gateway.
+10. **An agent's file isn't all it is told.** Admins can replace its prompt and routing description without a review. The
+    inventory shows that a saved version is in effect, and `/admin/prompts` who saved it.
+11. **Owner teams aren't filled in yet,** and the data classes were written from the agents' descriptions. Their owners
+    should confirm both.
 
 ## Checked only against stand-ins
 
@@ -69,6 +82,8 @@ systems accept it.
 | Can someone reach another person's conversation? | `main.py`: `_visible`; `chat.py`: `chat`, `_run_of` | `test_sign_in.py`, `test_chat.py` |
 | Which credential goes to the gateway? | `agents.py`: `_gateway` | `test_chat.py`, `test_delegation.py` |
 | What does the per-person token say? | `delegation.py`: `_mint` | `test_delegation.py` |
+| Can a bad or unreviewed agent be loaded? | `manifests.py`: `_load`, `_read` | `test_manifests.py` |
+| Who sees the list of agents, and does it hide secrets? | `main.py`: `_admin`; `inventory.py` | `test_manifests.py` |
 | Can a credential leak into a trace? | `agents.py`: `_say_status` | `test_chat.py`, `test_delegation.py` |
 
 The code is in [`apps/agent-chat/src/agent_chat`](../apps/agent-chat/src/agent_chat) and the tests in

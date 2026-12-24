@@ -7,7 +7,8 @@ runs, copy [`.env.example`](../apps/agent-chat/.env.example) to `.env.local`.
 - **Default** is what the code uses when the variable is unset or empty. Where `.env.example` suggests something else,
   the table says so.
 - **Required** settings are checked when they are first used, not at startup. The server starts without them, and the
-  feature that needs them fails.
+  feature that needs them fails. The exception is what the [agents' files](agents.md#what-is-checked-at-startup) name:
+  without those the server doesn't start.
 - The process reads its own environment, so a changed value needs a restart. According to `.env.example`, the vibe
   environment syncs variables into the container every 10 minutes; whether that restarts the process isn't settled here.
 - Lists are separated by commas. In `name:value` lists the names ignore case, and a value can't contain a comma.
@@ -22,11 +23,12 @@ runs, copy [`.env.example`](../apps/agent-chat/.env.example) to `.env.local`.
 | `API_GATEWAY_KEYS` | the gateway key of each program, by its name in `API_KEYS` | none: programs get no data | **yes** | `evals:mcpk_...` |
 | `APP_URL` | the app's public address, used in the tool API's `traceUrl` and `pollUrl` | `https://internal-platform.internal.example` | no | `http://localhost:3000` |
 | `DATA_DIR` | the folder of the SQLite file | `./data`; `/data` in the image and `.env.example` | no | `/data` |
+| `AGENTS_DIR` | the folder with the [agents' files](agents.md), read at startup | `../../agents`, from where the server is started; `/app/agents` in the image | no | `/app/agents` |
 | `HOST` | the address to listen on | `0.0.0.0` | no | `127.0.0.1` |
 | `PORT` | the port to listen on | `3000` | no | `3000` |
 | `UI_DIR` | the folder of the built pages, read at startup | `/app/ui` | no | `../agent-chat-ui/dist` |
 
-`HOST`, `PORT` and `UI_DIR` aren't in `.env.example`; you rarely need them.
+`HOST`, `PORT` and `UI_DIR` aren't in `.env.example`, and `AGENTS_DIR` is only in a comment there; you rarely need them.
 
 ## Sign-in
 
@@ -63,21 +65,25 @@ The server must be able to reach the provider. Each request to it has 3 seconds 
 |---|---|---|---|---|
 | `NEXOS_API_URL` | the nexos.ai API's address | `https://api.nexos.ai/v1` | no | `https://api.nexos.ai/v1` |
 | `NEXOS_API_KEY` | the key for model calls | required | **yes** | from nexos.ai |
-| `NEXOS_MODEL_ID` | the model that every agent uses | required | no | a model id from nexos.ai |
+| `NEXOS_MODEL_ID` | the model of the orchestrator, and of every agent whose file doesn't name another | required | no | a model id from nexos.ai |
 
 ## MCP gateway
 
 | Variable | Meaning | Default | Secret | Example |
 |---|---|---|---|---|
 | `MCP_GATEWAY_URL` | the gateway's MCP endpoint | `https://mcp.internal.example/mcp` | no | `https://mcp.internal.example/mcp` |
-| `MCP_KEY_FINANCE` | the finance agent's service account key | none: the agent fails | **yes** | `mcpk_...` |
-| `MCP_KEY_NORDSEC_BASE` | the Nordsec base data agent's service account key | none: the agent fails | **yes** | `mcpk_...` |
+| `MCP_KEY_FINANCE` | the finance agent's service account key | none: the server doesn't start | **yes** | `mcpk_...` |
+| `MCP_KEY_NORDSEC_BASE` | the Nordsec base data agent's service account key | none: the server doesn't start | **yes** | `mcpk_...` |
 | `MCP_TOOL_PREFIX_FINANCE` | the finance agent gets only tools whose names start with this | `bq-finance_` | no | `bq-finance_` |
 | `MCP_TOOL_PREFIX_NORDSEC_BASE` | the same for the Nordsec base data agent | `bq-nordsec-base_` | no | `bq-nordsec-base_` |
 | `MCP_GATEWAY_CREDENTIAL` | what the gateway gets in a person's turn: `service-key` or `person-assertion` | `service-key` | no | `person-assertion` |
 
-The `MCP_KEY_*` keys are for people's turns in `service-key` mode. Programs use `API_GATEWAY_KEYS` in both modes.
-Any other value of `MCP_GATEWAY_CREDENTIAL` makes every domain agent fail, for programs too.
+The names of the `MCP_KEY_*` and `MCP_TOOL_PREFIX_*` variables come from the [agents' files](agents.md#the-fields), and
+so do the default prefixes. A prefix must end with `_`.
+
+The `MCP_KEY_*` keys are for people's turns in `service-key` mode; in `person-assertion` mode the server starts without
+them. Programs use `API_GATEWAY_KEYS` in both modes. With any other value of `MCP_GATEWAY_CREDENTIAL` the server doesn't
+start.
 
 ### The token that names the person
 
@@ -115,7 +121,7 @@ have the gateway drop the old key. The platform uses one key at a time, so the g
 | Variable | Meaning | Default | Secret | Example |
 |---|---|---|---|---|
 | `NEXOS_APPS_AGENT_ID` | the hosted agent's id in nexos.ai. Empty hides the agent | none | no | an agent id from nexos.ai |
-| `NEXOS_AGENT_API_KEY` | an agent-scope key, not the same as `NEXOS_API_KEY` | none: calls to the agent fail | **yes** | from nexos.ai |
+| `NEXOS_AGENT_API_KEY` | an agent-scope key, not the same as `NEXOS_API_KEY` | none: the server doesn't start if the agent's id is set | **yes** | from nexos.ai |
 
 ## Business context
 

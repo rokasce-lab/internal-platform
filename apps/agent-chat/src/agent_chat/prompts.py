@@ -1,14 +1,16 @@
 """Every prompt an admin can edit at /admin/prompts.
 
-The defaults are in definitions.py; edits are stored as versions (db.py) and the newest one wins. Each turn reads the
-current set once at its start, so an edit applies from the next turn on, and the turn's trace says which versions it used.
+The defaults are in definitions.py and the agents' files (manifests.py); edits are stored as versions (db.py) and the
+newest one wins. Each turn reads the current set once at its start, so an edit applies from the next turn on, and the
+turn's trace says which versions it used.
 """
 
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
-from . import db
-from .definitions import DOMAIN_AGENTS, EXTERNAL_AGENTS, ORCHESTRATOR_PROMPT
+from . import db, manifests
+from .definitions import ORCHESTRATOR_PROMPT
+from .manifests import DomainAgent
 
 AGENTS_PLACEHOLDER = "{{agents}}"
 MAX_LENGTH = 50_000
@@ -34,7 +36,8 @@ class Prompt:
     version: Version
 
 
-def _editable() -> list[Editable]:
+def editable() -> dict[str, Editable]:
+    """By key."""
     routing = "Description (for routing)"
     read = "What the orchestrator reads to decide when to call this agent."
     found = [
@@ -49,29 +52,16 @@ def _editable() -> list[Editable]:
             ORCHESTRATOR_PROMPT,
         )
     ]
-    for agent in DOMAIN_AGENTS:
-        told = "The agent gets the orchestrator’s task as its message and the gateway tools allowed for it."
-        found += [
-            Editable(f"{agent.id}.description", agent.id, agent.label, "description", routing, read, agent.description),
-            Editable(
-                f"{agent.id}.instructions",
-                agent.id,
-                agent.label,
-                "instructions",
-                "System prompt",
-                told,
-                agent.instructions,
-            ),
-        ]
-    for agent in EXTERNAL_AGENTS:
-        help = f"{read} Its own prompt is managed in nexos.ai, not here."
-        found.append(
-            Editable(f"{agent.id}.description", agent.id, agent.label, "description", routing, help, agent.description)
-        )
-    return found
-
-
-EDITABLE = {prompt.key: prompt for prompt in _editable()}
+    told = "The agent gets the orchestrator’s task as its message and the gateway tools allowed for it."
+    for agent in manifests.agents():
+        whose, domain = (agent.id, agent.label), isinstance(agent, DomainAgent)
+        help = read if domain else f"{read} Its own prompt is managed in nexos.ai, not here."
+        default = agent.routing_description
+        found.append(Editable(f"{agent.id}.description", *whose, "description", routing, help, default))
+        if domain:
+            default = agent.instructions
+            found.append(Editable(f"{agent.id}.instructions", *whose, "instructions", "System prompt", told, default))
+    return {prompt.key: prompt for prompt in found}
 
 
 def current() -> dict[str, Prompt]:
@@ -79,7 +69,7 @@ def current() -> dict[str, Prompt]:
     latest = db.latest_prompt_versions()
     return {
         key: Prompt(latest[key]["text"], latest[key]["id"]) if key in latest else Prompt(prompt.defaultText, "default")
-        for key, prompt in EDITABLE.items()
+        for key, prompt in editable().items()
     }
 
 
@@ -94,7 +84,7 @@ def listing() -> list[dict[str, Any]]:
     now = current()
     return [
         asdict(prompt) | asdict(now[key]) | {"versions": db.list_prompt_versions(key)}
-        for key, prompt in EDITABLE.items()
+        for key, prompt in editable().items()
     ]
 
 
@@ -112,7 +102,7 @@ def save(key: str, text: str, note: str, by: str) -> str:
 
 
 def reset(key: str, by: str) -> str:
-    id = db.insert_prompt_version(key, EDITABLE[key].defaultText, "reset to the default", by)
+    id = db.insert_prompt_version(key, editable()[key].defaultText, "reset to the default", by)
     return f"Reset to the default, saved as version {id}."
 
 

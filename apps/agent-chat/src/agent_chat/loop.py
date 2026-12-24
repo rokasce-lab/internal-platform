@@ -1,7 +1,7 @@
 """One agent run: call the model, run the tools it asks for (one step's tools in parallel), repeat until it answers.
 
-Every model call goes out through nexos.ai's OpenAI-compatible API, and every agent uses the same model, so the eval
-comparison measures the harness, not the model (decision G11).
+Every model call goes out through nexos.ai's OpenAI-compatible API. Every agent uses the same model unless its file names
+another, so the eval comparison measures the harness, not the model (decision G11).
 """
 
 import asyncio
@@ -55,10 +55,13 @@ async def run_agent(
     tools: list[Tool],
     max_steps: int,
     emit: Emit,
+    model: str | None = None,
 ) -> Result:
+    """With the platform's model, unless another is named."""
     messages = [{"role": "system", "content": instructions}, *history]
     by_name = {tool.name: tool for tool in tools}
     result = Result()
+    model = model or settings.required("NEXOS_MODEL_ID")
 
     async def run_tool(call: dict[str, Any]) -> dict[str, Any]:
         id, name = call["id"], call["function"]["name"]
@@ -89,7 +92,7 @@ async def run_agent(
     async with AsyncOpenAI(base_url=settings.nexos_api_url(), api_key=settings.required("NEXOS_API_KEY")) as client:
         for _ in range(max_steps):
             emit({"type": "start-step"})
-            message = await _call_model(client, tracer, span_id, messages, by_name, result, emit)
+            message = await _call_model(client, model, tracer, span_id, messages, by_name, result, emit)
             result.text = message["content"] or ""
             calls = message.get("tool_calls", [])
             messages += [message, *await asyncio.gather(*map(run_tool, calls))]
@@ -110,6 +113,7 @@ def _arguments(text: str) -> dict[str, Any] | None:
 
 async def _call_model(
     client: AsyncOpenAI,
+    model: str,
     tracer: Tracer,
     span_id: str,
     messages: list[dict[str, Any]],
@@ -118,7 +122,6 @@ async def _call_model(
     emit: Emit,
 ) -> dict[str, Any]:
     """One streamed model call: emits its text and tool calls, adds its tokens to `result`, returns its message."""
-    model = settings.required("NEXOS_MODEL_ID")
     text, reasoning, text_id = "", "", str(uuid4())
     calls: list[dict[str, Any]] = []
     current: dict[int, dict[str, Any]] = {}  # the call each index is on: some providers send every call as index 0

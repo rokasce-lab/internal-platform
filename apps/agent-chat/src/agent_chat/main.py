@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from . import auth, business_context, chat, db, oidc, prompts, runs, settings
+from . import auth, business_context, chat, db, inventory, manifests, oidc, prompts, runs, settings
 
 log = logging.getLogger("uvicorn.error")
 
@@ -53,6 +53,7 @@ class Headers:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+    manifests.agents()  # a problem in an agent's file stops the server here
     if not settings.sign_in_emails() and not settings.sign_in_domain():
         log.warning("Nobody can sign in: neither OIDC_ALLOWED_EMAILS nor OIDC_ALLOWED_DOMAIN is set")
     yield
@@ -164,6 +165,11 @@ async def _admin(user: auth.SignedIn) -> auth.User:
 Admin = Annotated[auth.User, Depends(_admin)]
 
 
+@app.get("/api/agents")
+async def list_agents(user: Admin) -> list[dict[str, Any]]:
+    return inventory.listing()
+
+
 class PromptChange(BaseModel):
     """A new text, or the number of an old version to restore, or neither: back to the default."""
 
@@ -179,7 +185,7 @@ async def list_prompts(user: Admin) -> list[dict[str, Any]]:
 
 @app.post("/api/prompts/{key}", dependencies=[own_pages_only])
 async def change_prompt(key: str, change: PromptChange, user: Admin) -> dict[str, str]:
-    if key not in prompts.EDITABLE:
+    if key not in prompts.editable():
         raise HTTPException(404, "Not found.")
     try:
         if change.text is not None:

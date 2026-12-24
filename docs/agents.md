@@ -1,0 +1,112 @@
+# Agents
+
+Every agent that the orchestrator can call is defined in one YAML file in [`agents/`](../agents), at the top of this
+repo. Adding or changing an agent is a pull request on those files, so it is reviewed like code. The orchestrator itself
+is not one of them: it is part of the platform.
+
+```mermaid
+flowchart LR
+  files["agents/*.yaml<br/>reviewed in a pull request"] -->|read once, at startup| check{"Every file valid, every variable it needs set?"}
+  env["Environment variables:<br/>keys, ids"] --> check
+  check -->|no| stop["The server doesn't start.<br/>The log names each file and field"]
+  check -->|yes| loaded["Loaded agents"]
+  loaded --> turn["Each turn: the agents of its entry point"]
+  loaded --> list["GET /api/agents: the inventory, for admins"]
+  edits[("Prompt versions<br/>edited by admins")] -->|used instead of a file's text| turn
+  edits -->|current version| list
+```
+
+## The fields
+
+[`finance.yaml`](../agents/finance.yaml) is an example of a domain agent, and
+[`apps_data.yaml`](../agents/apps_data.yaml) of an external one.
+
+| Field | Meaning | Kind |
+|---|---|---|
+| `id` | the agent's name for the orchestrator, in traces and in prompt versions: lower-case letters, digits and `_`. Don't change it later: saved prompt versions go by it | both |
+| `label` | its name for people | both |
+| `kind` | `domain`: run by this server, with tools from the MCP gateway. `external`: hosted elsewhere and called over HTTP | both |
+| `owner_team` | who answers for the agent | both |
+| `purpose` | what it is for, for reviewers. No model reads it | both |
+| `routing_description` | what the orchestrator reads to decide when to call it. The default: admins can edit it | both |
+| `entry_points` | whose turns are offered the agent: `web_chat` (people), `tool_api` (programs). An external agent can't have `tool_api`, because it can't carry the program's identity | both |
+| `data_classes` | what kinds of data it can return, in free text | both |
+| `instructions` | its prompt. The default: admins can edit it | domain |
+| `model` | optional: a model id to use instead of `NEXOS_MODEL_ID` | domain |
+| `gateway.key_env` | the variable with its service account key, `MCP_KEY_...` | domain |
+| `gateway.tool_prefix` | it gets only the gateway tools whose names start with this: a backend's id and `_` | domain |
+| `gateway.tool_prefix_env` | optional: a variable, `MCP_TOOL_PREFIX_...`, that replaces `tool_prefix` where it is set | domain |
+| `http.agent_id_env` | the variable with its id in nexos.ai. The agent is off while that is empty | external |
+| `http.api_key_env` | the variable with the key to call it with | external |
+
+All are required unless marked optional. **Never put a secret in these files,** only the names of variables.
+
+The external agent is called at `NEXOS_API_URL`, like the models. Its own prompt, model and tools are managed in
+nexos.ai.
+
+## What is checked at startup
+
+The server reads the files once, when it starts, from `AGENTS_DIR`. If anything is wrong in any of them it doesn't
+start, and the log lists every problem:
+
+```
+The agents can't be loaded:
+/app/agents/crm.yaml: gateway.key_env: the environment variable MCP_KEY_CRM is not set
+/app/agents/hr.yaml: tools: unknown field
+/app/agents/finance2.yaml: id: already used in finance.yaml
+```
+
+- A folder without any agent file, a file that isn't valid YAML, or a field written twice.
+- A missing, unknown or malformed field.
+- An `id` that another file has.
+- A tool prefix that isn't a backend's id and `_`, in the file or in its variable.
+- A variable that isn't set: `gateway.key_env` for an agent with `web_chat`, unless `MCP_GATEWAY_CREDENTIAL` is
+  `person-assertion`, which doesn't use it; and `http.api_key_env` for an external agent that is on.
+
+Problems of variables are listed only for a file whose fields are all right. Only files directly in the folder that end
+in `.yaml` or `.yml` are read. A changed file needs a restart, and in deployment a new image.
+
+## Prompts edited by admins
+
+`routing_description` and `instructions` are defaults. Once an admin has saved a version at `/admin/prompts`, the newest
+version is used, and changing the file no longer changes what the agent is told. "Reset to the default" saves the file's
+text of that moment as a new version. See [prompt versions](architecture.md#prompt-versions).
+
+So the file alone doesn't say what an agent is told. The inventory says whether a saved version is in effect.
+
+## The inventory
+
+`GET /api/agents` lists every loaded agent as JSON. It is for admins (`ADMIN_EMAILS`), signed in: anyone else gets `404`,
+and someone not signed in `401`. There is no page for it; open the address in the browser after signing in.
+
+| Field | Meaning |
+|---|---|
+| `id`, `label`, `kind`, `ownerTeam`, `purpose`, `entryPoints`, `dataClasses` | as in the file |
+| `enabled` | `false` for an external agent without an id: it is offered to nobody |
+| `model` | the model in effect. `null` for an external agent, whose model isn't known here |
+| `toolPrefix`, `backend` | the prefix in effect, and the gateway backend it stands for. `null` for an external agent |
+| `gatewayCredentials` | for each entry point, what the gateway gets (`mode`) and the variable it comes from (`variable`) |
+| `promptVersions` | the saved version of `instructions` and `description` in effect, or `default` for the file's text |
+| `manifest` | the path of its file on the server |
+
+The modes are `service-key`, `person-assertion` and, for an external agent, `own-identity`: see
+[who the gateway sees](identity.md#who-the-gateway-sees). The list has names of variables, never values.
+
+What it doesn't say:
+
+- **The names of the tools.** Which tools a prefix gives depends on the gateway and on who asks. A trace's agent span has
+  them, as `gatewayTools`.
+- **That the owners agree.** `owner_team` and `data_classes` are what the file says; nothing checks them.
+
+## Add an agent
+
+1. Have a gateway backend and, for people's turns with service keys, a service account that can read only what the agent
+   needs.
+2. Copy `agents/finance.yaml` to a new file and fill it in. Use new variable names.
+3. Set the agent's variables in every environment **before** deploying: without them the server doesn't start.
+4. Add them to [`.env.example`](../apps/agent-chat/.env.example) and to
+   [configuration.md](configuration.md#mcp-gateway).
+5. Open a pull request. The owner team should confirm the data classes.
+6. After deploying, check the agent in the inventory, and ask it something.
+
+The chat page's welcome text (`Chat.tsx`) names the domains too.

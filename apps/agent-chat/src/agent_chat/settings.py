@@ -26,6 +26,11 @@ def pairs(name: str) -> dict[str, str]:
     return {key.strip().lower(): value.strip() for key, colon, value in split if key and colon}
 
 
+def agents_dir() -> Path:
+    """The folder with the agents' definitions (manifests.py)."""
+    return Path(optional("AGENTS_DIR", "../../agents"))
+
+
 def nexos_api_url() -> str:
     return optional("NEXOS_API_URL", "https://api.nexos.ai/v1").rstrip("/")
 

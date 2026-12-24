@@ -1,7 +1,7 @@
 """The orchestrator and the agents it routes to.
 
 The orchestrator only routes (decision G15): it has no gateway tools, only one tool per agent, and calls several in the
-same step when a question spans domains. What the agents are is in definitions.py.
+same step when a question spans domains. What the agents are is in their files (manifests.py).
 """
 
 import asyncio
@@ -9,7 +9,6 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from dataclasses import replace
 from typing import Any, cast
 
 import httpx
@@ -18,9 +17,9 @@ from mcp import Client
 from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 from mcp.types import RequestParamsMeta
 
-from . import auth, delegation, prompts, settings
-from .definitions import DOMAIN_AGENTS, EXTERNAL_AGENTS, DomainAgent, ExternalAgent
+from . import auth, delegation, manifests, prompts, settings
 from .loop import NoDataAccess, Result, Tool, run_agent
+from .manifests import DomainAgent, EntryPoint, ExternalAgent
 from .messages import Answer, Chunk, Emit, for_model
 from .oidc import Person
 from .tracer import Span, Tracer
@@ -96,7 +95,7 @@ def _gateway_key(asker: Asker, agent: DomainAgent) -> str:
         if key := settings.pairs("API_GATEWAY_KEYS").get(asker.name):
             return key
         raise NoDataAccess(f'The API key "{asker.name}" has no data access configured (API_GATEWAY_KEYS).')
-    if key := settings.optional(agent.key_variable):
+    if key := settings.optional(agent.gateway.key_env):
         return key
     raise RuntimeError(f"No MCP gateway service account is configured for the {agent.label}.")
 
@@ -139,7 +138,7 @@ async def _gateway(agent: DomainAgent, asker: Asker, tracer: Tracer, agent_span:
     else:
         headers["Authorization"] = f"Bearer {_gateway_key(asker, agent)}"
     url = settings.optional("MCP_GATEWAY_URL", "https://mcp.internal.example/mcp")
-    prefix = settings.optional(agent.prefix_variable, agent.default_prefix)
+    prefix = agent.gateway.prefix
     http = create_mcp_http_client(headers=headers, auth=assertion)
     http.event_hooks = {"request": [_name_the_call], "response": [_say_status(agent, person)]}
     meta = _trace_context(tracer, agent_span)
@@ -206,12 +205,14 @@ def _domain_tool(agent: DomainAgent, version: prompts.Version, asker: Asker, tra
                         f"Whoever asked has no access to the {agent.label}: the MCP gateway offers none of its tools."
                     )
                 history = [{"role": "user", "content": task}]
-                result = await run_agent(tracer, span.id, agent.instructions, history, tools, DOMAIN_MAX_STEPS, emit)
+                result = await run_agent(
+                    tracer, span.id, agent.instructions, history, tools, DOMAIN_MAX_STEPS, emit, agent.model
+                )
             span.output = result.text
             span.attrs |= {"toolCalls": answer.tool_calls()} | _tokens(result)
         return state("done", text=result.text)
 
-    return Tool(agent.id, agent.description, TASK, run, answer_text)
+    return Tool(agent.id, agent.routing_description, TASK, run, answer_text)
 
 
 def _external_tool(agent: ExternalAgent, tracer: Tracer) -> Tool:
@@ -233,15 +234,15 @@ def _external_tool(agent: ExternalAgent, tracer: Tracer) -> Tool:
             "durationMs": round((time.monotonic() - started) * 1000),
         }
 
-    return Tool(agent.id, agent.description, TASK, run, answer_text)
+    return Tool(agent.id, agent.routing_description, TASK, run, answer_text)
 
 
 async def _call_external(agent: ExternalAgent, request: dict[str, Any]) -> dict[str, Any]:
     """A nexos agent is called on the chat completions endpoint with the agent id as `model`, authenticated with an
     agent-scope key in `X-Api-Key` (not the model key). Same call as legal-monitor/app/triage.py."""
-    key = settings.optional("NEXOS_AGENT_API_KEY")
+    key = settings.optional(agent.http.api_key_env)
     if not key:
-        raise RuntimeError(f"No nexos agent API key (NEXOS_AGENT_API_KEY) is configured for the {agent.label}.")
+        raise RuntimeError(f"No nexos agent API key ({agent.http.api_key_env}) is configured for the {agent.label}.")
     base = settings.nexos_api_url()
     url = base + ("/chat/completions" if base.endswith("/v1") else "/v1/chat/completions")
     async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=30)) as client:
@@ -277,14 +278,17 @@ async def run_turn(
     try:
         current = prompts.current()  # as admins last saved them, read once for the whole turn
         tools = []
-        for agent in DOMAIN_AGENTS:
-            description, instructions = current[f"{agent.id}.description"], current[f"{agent.id}.instructions"]
-            edited = replace(agent, description=description.text, instructions=instructions.text)
-            tools.append(_domain_tool(edited, instructions.version, asker, tracer))
-        for agent in EXTERNAL_AGENTS:
-            if agent.agent_id and isinstance(asker, auth.User):
-                edited = replace(agent, description=current[f"{agent.id}.description"].text)
-                tools.append(_external_tool(edited, tracer))
+        entry_point: EntryPoint = "web_chat" if isinstance(asker, auth.User) else "tool_api"
+        for agent in manifests.agents():
+            if not agent.enabled or entry_point not in agent.entry_points:
+                continue
+            edited = {"routing_description": current[f"{agent.id}.description"].text}
+            if isinstance(agent, DomainAgent):
+                instructions = current[f"{agent.id}.instructions"]
+                edited["instructions"] = instructions.text
+                tools.append(_domain_tool(agent.model_copy(update=edited), instructions.version, asker, tracer))
+            else:
+                tools.append(_external_tool(agent.model_copy(update=edited), tracer))
 
         roster = "\n".join(f"- {tool.name}: {tool.description}" for tool in tools)
         instructions = prompts.with_agents(current["orchestrator.instructions"].text, roster)
