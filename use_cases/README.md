@@ -4,49 +4,66 @@ One folder per use case. A use case is a project's own work on the platform: its
 those need. It adds a folder here and changes nothing in the platform, which is the server package in
 [`apps/agent-chat/src/agent_chat`](../apps/agent-chat/src/agent_chat).
 
-There are no use cases yet. The server finds and loads them already, as described below.
+| Use case | What it does |
+|---|---|
+| [`partnerships_news`](partnerships_news/README.md) | finds news about the companies on the partnerships team's list, for the master list app to read |
+
+[Adding a use case](../docs/adding-a-use-case.md) walks through that one as the example.
 
 ## What a use case looks like
 
 A use case is a Python package: a folder with an `__init__.py`. The rest is up to it. For a pipeline, this split is the
-one to start from:
+one to start from, here as the first use case has it:
 
 ```
 use_cases/
-└── lead_generation/
+└── partnerships_news/
     ├── __init__.py     registers the use case's workflows
     ├── pipeline.py     the workflow: its steps, in order
     ├── tasks/          what the steps do
     ├── sources/        where the data comes from
-    └── checks/         what must hold before a result counts
+    ├── checks/         what must hold before a result counts
+    └── README.md       what it does, its parameters, result and settings
 ```
 
 The `__init__.py` registers each workflow when it is imported:
 
 ```python
-# use_cases/lead_generation/__init__.py
+# use_cases/partnerships_news/__init__.py
 from agent_chat.run import register
 
-from .pipeline import LEAD_GENERATION
+from .pipeline import workflow
 
-register(LEAD_GENERATION)
+register(workflow())
 ```
 
 ```python
-# use_cases/lead_generation/pipeline.py
-from agent_chat.run import Step, StepContext, Workflow
+# use_cases/partnerships_news/pipeline.py, shortened
+from agent_chat.run import Step, Workflow
+
+from .tasks.collect import collect
+from .tasks.dedup import dedup
 
 
-async def fetch(context: StepContext) -> list[str]:
-    return [context.parameters["segment"]]
+def workflow() -> Workflow:
+    return Workflow("partnerships-news", "1", (Step("collect", collect), Step("dedup", dedup)))
+```
+
+```python
+# use_cases/partnerships_news/tasks/dedup.py, shortened
+from agent_chat.run import StepContext
 
 
-LEAD_GENERATION = Workflow("lead-generation", "1", (Step("fetch", fetch),))
+async def dedup(context: StepContext) -> dict:
+    collected = context.results["collect"]["articles"]  # what the step before returned
+    ...
+    return {"articles": kept, "duplicates": len(collected) - len(kept)}
 ```
 
 What a workflow and a step can do, and what happens after a restart, is in
 [the workflow runner](../docs/architecture.md#the-workflow-runner). A registered workflow is started with
-`POST /api/workflows/<name>/runs`: see [endpoints](../docs/architecture.md#endpoints).
+`POST /api/workflows/<name>/runs`, and a program that started a run reads it, with every step's result, at
+`GET /api/runs/<id>`: see [endpoints](../docs/architecture.md#endpoints).
 
 ## How the server finds it
 
@@ -69,7 +86,7 @@ From the platform, only what these three packages name in their `__all__`, impor
 | Package | For | Offers today |
 |---|---|---|
 | `agent_chat.run` | defining and registering workflows | `Workflow`, `Step`, `StepContext`, `GiveUp`, `RunsAs`, `register` |
-| `agent_chat.gateways` | calling a model or a gateway tool | nothing yet |
+| `agent_chat.gateways` | calling a model or a gateway tool | `complete`, `Completion`: one plain model call, with the platform's key. No gateway tools yet |
 | `agent_chat.connectors` | clients for systems reached directly | nothing yet |
 
 So `from agent_chat.run import Step` is fine, and `from agent_chat.run.workflows import Step` or anything from
@@ -90,8 +107,15 @@ on, listed in [`pyproject.toml`](../apps/agent-chat/pyproject.toml).
 - **Agents are not found here yet.** A use case's agent definitions are meant to live in its folder too, but the server
   reads agents' files only from [`agents/`](../agents) (`AGENTS_DIR`). Until that is built, an agent that a use case
   needs gets its file there: see [agents](../docs/agents.md).
-- **A step can't call a model or a gateway tool through the platform yet.** The gateways' clients serve the
-  orchestrator's agents so far; the first use case that needs one adds what it needs to `agent_chat.gateways`.
+- **A step calls a model with `complete`** from `agent_chat.gateways`: no tools, no stream and no trace, and the step
+  counts the tokens with `context.add_usage`. A use case holds no model key of its own.
+- **A step can't call a gateway tool through the platform yet.** The MCP gateway's client serves the orchestrator's
+  agents so far; the first use case that needs it adds what it needs to `agent_chat.gateways`.
+- **A step that does many things of one kind keeps each with `context.once`**, so that another attempt, also after a
+  restart, does only what is left: see [after a restart](../docs/architecture.md#after-a-restart).
+- **Settings are the use case's own environment variables**, with its name in front, listed in its README.
+- **Tests go with the server's**, in [`apps/agent-chat/tests`](../apps/agent-chat/tests): see
+  [adding a use case](../docs/adding-a-use-case.md#8-test-it-with-the-servers-tests).
 - **An example that runs:** the tests have a small use case in
   [`tests/fixtures/use_cases/greeting`](../apps/agent-chat/tests/fixtures/use_cases/greeting), which the tests' server
   loads and runs.

@@ -135,7 +135,7 @@ name).
 
 | | The person it ran as | An admin | A program | Anyone else |
 |---|---|---|---|---|
-| Read a run | yes | yes | no (`401`) | no (`404`) |
+| Read a run | yes | yes | only one that ran as its key, else `404`. It can't list runs (`401`) | no (`404`) |
 | Start a workflow | only if an admin | yes | only one that names its key, else `404` | no (`404`) |
 | Delete a workflow run that is over | only if an admin | yes | no (`403`) | no (`404`) |
 
@@ -256,7 +256,8 @@ still answered.
 | ask questions, as its own service account | act for a person: there is no field for one |
 | continue its own conversations | read or continue anyone else's |
 | poll its own questions | stop a run, list or delete conversations |
-| start a workflow that names its key, as itself | read or delete the records of runs, its own included |
+| start a workflow that names its key, as itself | list runs, or read anyone else's |
+| read a run that ran as its key, with its steps' results | delete the record of a run, its own included |
 | | use the apps data agent, which can't carry the program's identity |
 | | read traces, edit prompts or reach business context |
 

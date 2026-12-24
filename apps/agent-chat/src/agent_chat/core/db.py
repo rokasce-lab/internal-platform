@@ -1,5 +1,5 @@
 """SQLite under DATA_DIR (/data in the vibe app environment, the only persistent path): conversations, turns, spans,
-prompt versions, and the runs of chat turns and workflows.
+prompt versions, and the runs of chat turns and workflows with their steps and the steps' items.
 
 Called from the event loop only, so one connection is enough. Rows come back as the pages read them (camelCase).
 """
@@ -107,6 +107,12 @@ CREATE TABLE IF NOT EXISTS steps (
   started_at BIGINT NOT NULL,
   ended_at BIGINT,
   UNIQUE (run_id, position, attempt)
+);
+CREATE TABLE IF NOT EXISTS step_items (
+  idempotency_key TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  output TEXT NOT NULL,
+  created_at BIGINT NOT NULL
 );
 """
 
@@ -382,7 +388,7 @@ def get_run(id: str) -> dict[str, Any] | None:
 
 
 def delete_run(id: str) -> None:
-    """With its steps."""
+    """With its steps and their items."""
     _run("DELETE FROM runs WHERE id = ?", id)
 
 
@@ -409,3 +415,19 @@ def finish_step(id: str, status: str, output: str | None, error: str | None) -> 
         "UPDATE steps SET status = ?, output = ?, error = ?, ended_at = ? WHERE id = ?",
         *(status, output, error, now(), id),
     )
+
+
+def step_item(idempotency_key: str) -> str | None:
+    """What a part of a step returned, as JSON, if it was done already (StepContext.once)."""
+    found = _run("SELECT output FROM step_items WHERE idempotency_key = ?", idempotency_key)
+    return found[0]["output"] if found else None
+
+
+def keep_step_item(idempotency_key: str, run_id: str, output: str) -> str:
+    """Returns what is kept: the first result, should the same item ever be done twice at once."""
+    _run(
+        """INSERT INTO step_items (idempotency_key, run_id, output, created_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT (idempotency_key) DO NOTHING""",
+        *(idempotency_key, run_id, output, now()),
+    )
+    return _run("SELECT output FROM step_items WHERE idempotency_key = ?", idempotency_key)[0]["output"]

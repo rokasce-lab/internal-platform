@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import Any
 
 import httpx
+import openai
 import pytest
 from conftest import sign_in
 from fastapi import Response
@@ -13,6 +14,7 @@ from test_chat import KEY, ask, question, slow_finance, wait_for, watch_until
 
 from agent_chat.core import db
 from agent_chat.entrypoints import run_api
+from agent_chat.gateways import Completion, complete
 from agent_chat.run import workflows
 from agent_chat.run.workflows import GiveUp, RunsAs, Step, StepContext, Workflow
 
@@ -301,6 +303,101 @@ def test_the_same_idempotency_key_gives_the_same_run(world: World) -> None:
     asyncio.run(scenario())
 
 
+def test_a_step_does_each_of_its_items_once(world: World) -> None:
+    made: list[str] = []
+
+    async def item(name: str) -> Any:
+        made.append(name)
+        return (name, len(made))
+
+    async def fetch(context: StepContext) -> Any:
+        first = await context.once("a", lambda: item("a"))
+        if context.attempt == 1:
+            raise ConnectionError("no luck")
+        return [first, await context.once("b", lambda: item("b")), await context.once("b", lambda: item("b again"))]
+
+    async def send(context: StepContext) -> Any:
+        return await context.once("a", lambda: item("send's a"))  # an item is its step's
+
+    world.errand = {"fetch": fetch, "send": send}
+    run = carry_out()
+    assert attempts(run)[:3] == [("fetch", 1, "failed"), ("fetch", 2, "succeeded"), ("send", 1, "succeeded")]
+    assert made == ["a", "b", "send's a"]
+    # As it was stored, whether just made or read back: a list, not the tuple.
+    assert [step["output"] for step in run["steps"][1:3]] == [[["a", 1], ["b", 2], ["b", 2]], ["send's a", 3]]
+
+    kept = db._run("SELECT idempotency_key, run_id, output FROM step_items ORDER BY created_at, idempotency_key")
+    assert [(row["idempotency_key"], row["run_id"]) for row in kept] == [
+        (f"{run['id']}:fetch:a", run["id"]),
+        (f"{run['id']}:fetch:b", run["id"]),
+        (f"{run['id']}:send:a", run["id"]),
+    ]
+    db.delete_run(run["id"])
+    assert db._run("SELECT * FROM step_items") == []
+
+
+def test_an_items_result_must_be_json_and_a_failed_item_is_not_kept(world: World) -> None:
+    async def broken() -> Any:
+        raise ConnectionError("no luck")
+
+    async def unstorable() -> Any:
+        return object()
+
+    async def fetch(context: StepContext) -> Any:
+        try:
+            await context.once("a", broken)
+        except ConnectionError:
+            return await context.once("a", unstorable)
+
+    world.errand["fetch"] = fetch
+    run = carry_out()
+    assert (run["status"], attempts(run)) == ("failed", [("fetch", 1, "failed")])
+    assert "The result of a can't be stored as JSON" in run["error"]
+    assert db._run("SELECT * FROM step_items") == []
+
+
+def test_a_resumed_step_does_not_repeat_its_items(world: World) -> None:
+    made: list[str] = []
+
+    async def item(name: str) -> str:
+        made.append(name)
+        return name.upper()
+
+    async def send(context: StepContext) -> Any:
+        done = [await context.once(name, lambda name=name: item(name)) for name in ("a", "b")]
+        await world.errand["wait"](context)
+        return done
+
+    world.errand = {"send": send, "wait": lambda _: asyncio.sleep(60)}
+
+    async def scenario() -> str:
+        run, _ = workflows.start("errand", {}, ROOT, "manual")
+        await _until(lambda: len(made) == 2)
+        return run["id"]  # asyncio.run cancels what is still going on, as the server does when it stops
+
+    id = asyncio.run(scenario())
+    world.errand["wait"] = lambda _: asyncio.sleep(0)
+    run = restart(id)
+    assert attempts(run)[1:3] == [("send", 1, "interrupted"), ("send", 2, "succeeded")]
+    assert (run["steps"][2]["output"], made) == (["A", "B"], ["a", "b"])
+
+
+def test_a_step_calls_the_model_through_the_platform(world: World) -> None:
+    """With `complete`, which is all that a use case gets of the gateways."""
+    world.model = lambda messages: f"You said {messages[-1]['content']}"
+    hi = [{"role": "user", "content": "hi"}]
+    assert asyncio.run(complete(hi)) == Completion("You said hi", input_tokens=10, output_tokens=2)
+    assert asyncio.run(complete(hi, "another-model")).text == "You said hi"
+    usual, named = world.model_requests
+    assert (usual["model"], named["model"]) == ("a-model", "another-model")
+    assert usual["messages"] == hi and not usual.get("stream") and "tools" not in usual
+    assert {request["headers"]["authorization"] for request in world.model_requests} == {"Bearer model-key"}
+
+    world.model = lambda messages: Response("broken", 400)
+    with pytest.raises(openai.BadRequestError):
+        asyncio.run(complete(hi))
+
+
 def test_what_a_workflow_must_have() -> None:
     step = ERRAND.steps[0]
     for steps, name in (((), "x"), ((step, step), "x"), ((step,), "A name")):
@@ -497,7 +594,7 @@ def test_bad_starts(visitor: httpx.Client) -> None:
 def test_people_read_their_own_runs_and_admins_all(visitor: httpx.Client, world: World) -> None:
     world.model = lambda messages: "Hello."
     assert visitor.get("/api/runs").status_code == visitor.get("/api/runs/x").status_code == 401
-    assert visitor.get("/api/runs", headers=KEY).status_code == 401  # for people only
+    assert visitor.get("/api/runs", headers=KEY).status_code == 401  # the list is for people only
 
     ask(sign_in(visitor), "Hi", "anas")
     ask(sign_in(visitor, "bo@example.com"), "Hi", "bos")
@@ -526,3 +623,38 @@ def test_people_read_their_own_runs_and_admins_all(visitor: httpx.Client, world:
     assert root.get("/api/runs?status=lost").status_code == 422
     assert "parameters" not in root.get("/api/runs").json()["runs"][0]
     assert root.get(f"/api/runs/{ana}").status_code == 200
+
+
+def test_a_program_reads_its_own_runs(visitor: httpx.Client, world: World, monkeypatch: Any) -> None:
+    monkeypatch.setenv("API_KEYS", "evals:key-1,other:key-2,ana@example.com:key-3")
+    others, anas = {"authorization": "Bearer key-2"}, {"authorization": "Bearer key-3"}
+    world.model = lambda messages: "Hello."
+    mine = visitor.post(START, json=TEXT, headers=KEY).json()["runId"]
+    theirs = visitor.post(START, json=TEXT, headers=others).json()["runId"]
+    asked = visitor.post("/api/agent", json={"message": "Hi"}, headers=KEY).json()["runId"]
+    for id in (mine, theirs):
+        wait_for(lambda id=id: over(id))
+
+    run = visitor.get(f"/api/runs/{mine}", headers=KEY)
+    assert run.status_code == 200
+    assert (run.json()["status"], run.json()["runsAs"]) == ("succeeded", "evals")
+    assert run.json()["steps"][1]["output"] == {"words": 4, "longest": "not"}  # the result it started the run for
+    assert visitor.get(f"/api/runs/{asked}", headers=KEY).json()["kind"] == "chat"  # its tool API turns too
+
+    def status(id: str, **request: Any) -> int:
+        return visitor.get(f"/api/runs/{id}", **request).status_code
+
+    assert status(theirs, headers=KEY) == status(mine, headers=others) == status("none", headers=KEY) == 404
+    assert status(mine) == 401
+    assert status(mine, headers={"authorization": "Bearer wrong"}) == 401
+    # A key is no person and a person no key, whatever the names.
+    ask(sign_in(visitor), "Hi", "anas")
+    turn = db.list_turns("anas")[0]["id"]
+    assert status(turn) == 200
+    assert status(turn, headers=anas) == status(mine) == 404
+    sign_in(visitor, "root@example.com")
+    assert status(mine) == 200
+    assert (
+        status(mine, headers={"authorization": "Bearer wrong"}) == 401
+    )  # the session doesn't stand in for a wrong key
+    assert status(mine, headers=others) == 404  # nor an admin's session for another program's key

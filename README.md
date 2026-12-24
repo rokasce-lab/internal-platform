@@ -18,6 +18,7 @@ Backend services are Python; only the pages are TypeScript.
 | [Agents](docs/agents.md) | what an agent's file says, how to add one, and the list of all of them for Security |
 | [Architecture](docs/architecture.md) | what the parts are, how the code is laid out in layers, how a question becomes an answer, what is stored |
 | [Use cases](use_cases/README.md) | where a project's own workflows go, what they may import, and how the server finds them |
+| [Adding a use case](docs/adding-a-use-case.md) | a walkthrough with the first one, the partnerships news, as the example |
 | [Identity](docs/identity.md) | who may sign in and ask, and who the gateway sees |
 | [Configuration](docs/configuration.md) | every setting, the signing key, registering at a sign-in provider |
 | [Operations](docs/operations.md) | running, testing, the first run against real systems, joining traces to the gateway's log |
@@ -73,7 +74,7 @@ module of the earlier flat package went are in [architecture](docs/architecture.
 
 ```
 agents/                    the agents' files, one each
-use_cases/                 one folder per use case (none yet)
+use_cases/                 one folder per use case; the first is partnerships_news
 apps/agent-chat/src/agent_chat/
 ├── main.py                the app, put together
 ├── entrypoints/           where requests come in
@@ -100,7 +101,7 @@ apps/agent-chat/src/agent_chat/
 | `agents.py` | one turn: the orchestrator calling the domain agents and the external one |
 | `loop.py` | one agent run: model call, tool calls, repeat |
 | `runs.py` | chat turns that go on when the request is cut |
-| `workflows.py` | fixed jobs of several steps, resumed after a restart |
+| `workflows.py` | fixed jobs of several steps, resumed after a restart; a step can keep its parts one by one |
 | `use_cases.py` | imports the use cases in [`use_cases/`](use_cases/README.md) when the server starts |
 | `manifests.py` | loads and checks the agents' files in [`agents/`](agents): default prompts, gateway accounts, allowed tools |
 | `inventory.py` | the list of every agent, for admins and `INVENTORY_READERS` at `/api/agents` |
@@ -110,7 +111,7 @@ apps/agent-chat/src/agent_chat/
 | `business_context.py` | the pass-through to business-context-service |
 | **`gateways/`** | |
 | `mcp.py` | the connection to the MCP gateway and the tools an agent may use there |
-| `model.py` | one model call through nexos.ai, and the call to an agent hosted there |
+| `model.py` | one model call through nexos.ai, the call to an agent hosted there, and the plain model call for a workflow's step |
 | **`connectors/`** | clients for systems reached directly; none yet |
 | **`core/`** | |
 | `settings.py` | every setting, from environment variables |
@@ -126,7 +127,8 @@ apps/agent-chat/src/agent_chat/
 - **Agents:** one reviewed file each in [`agents/`](agents). A mistake in one, or a missing key, stops the server at startup. See [agents](docs/agents.md).
   - *Migrating:* the `MCP_TOOL_PREFIX_*` variables are gone. If an environment set another prefix, [move it into the agent's file](docs/agents.md#migrating-from-mcp_tool_prefix_) before deploying.
 - **Runs:** every chat turn and workflow run is recorded with who it ran as, how it ended and what it used. Workflow runs also have their steps, and go on after a restart. See [runs and workflows](docs/architecture.md#runs-and-workflows).
-- **Use cases:** a project's workflows live in their own folder in [`use_cases/`](use_cases/README.md), which the server imports at startup. There are none yet.
+- **Use cases:** a project's workflows live in their own folder in [`use_cases/`](use_cases/README.md), which the server imports at startup. The first is [partnerships news](use_cases/partnerships_news/README.md): a program hands over companies and reads back the news events worth the partnerships team's time. [Adding a use case](docs/adding-a-use-case.md) uses it as the example.
+  - *For programs:* an API key can now read the runs it started, with their results (`GET /api/runs/<id>`).
 - **Prompts:** admins edit them at `/admin/prompts`, with versions. See [prompt versions](docs/architecture.md#prompt-versions).
 - **One pod only:** running turns are kept in memory. See [limits](docs/architecture.md#limits-of-the-current-deployment).
 

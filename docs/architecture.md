@@ -43,8 +43,9 @@ flowchart LR
   base --> gw
   pass --> bcs
   orch -->|traces and answers| db
-  program -->|starts a workflow| wf
+  program -->|starts a workflow, reads its run| wf
   wf -->|runs and steps| db
+  wf -->|"a step's model calls"| nexos
 ```
 
 Left out to keep it readable: the domain agents call the nexos.ai models too, and their work is also traced in SQLite.
@@ -89,7 +90,7 @@ flowchart TB
   con -.-> id
   id --> core
   uc --> run
-  uc -.-> gw
+  uc --> gw
   uc -.-> con
 ```
 
@@ -102,7 +103,7 @@ upwards: `core` imports no layer, and only `main.py` imports `entrypoints`.
 | `entrypoints` | where requests come in: the web chat and the tool API, the run and workflow endpoints, sign-in, conversations and traces, the admin endpoints, the pages' files | every other layer |
 | `run` | doing the work: the agent loop, the orchestrator and its turns, chat turns that outlive their requests, the workflow runner and its records, loading the use cases, and what the agents are (files, prompts, inventory) | `core`, `identity`, `context`, `gateways`, `connectors` |
 | `context` | the business context. For now the pass-through to business-context-service, route included | `core`, `identity` |
-| `gateways` | the clients of the MCP gateway and of the model gateway (nexos.ai: models and the agents hosted there) | `core`, `identity` |
+| `gateways` | the clients of the MCP gateway and of the model gateway (nexos.ai: models and the agents hosted there), and the one plain model call that a workflow's step makes (`complete`) | `core`, `identity` |
 | `connectors` | clients for systems reached directly, not through a gateway. [None yet](../apps/agent-chat/src/agent_chat/connectors/README.md) | `core`, `identity` |
 | `identity` | who is asking and as whom the platform acts: sign-in, sessions, the allowlists, API keys, the token naming a person, the gateway key for whoever asks | `core` |
 | `core` | what every layer uses: settings, the database, traces, the format of stored and streamed messages | no layer |
@@ -114,6 +115,7 @@ because undoing them is more than moving code:
 - `identity` and `gateways` name `run`'s agent definitions in a few signatures. Those imports are for type checking
   only: the modules never load `run`.
 - `run/loop.py` still opens the connection to the model gateway itself; `gateways/model.py` makes the calls on it.
+  `complete`, the call for a workflow's step, opens its own.
 
 A use case imports from the platform only what `agent_chat.run`, `agent_chat.gateways` and `agent_chat.connectors` name
 in their `__all__`. That is a convention, checked in review. The server imports the use cases when it starts: see
@@ -186,7 +188,8 @@ and says who is asking; the service decides what they may do.
 loaded agent, as JSON: see [the inventory](agents.md#the-inventory).
 
 **Workflows.** `POST /api/workflows/<name>/runs` starts a fixed job of several steps, for an admin or a program that the
-workflow names: see [Runs and workflows](#runs-and-workflows). No page uses it yet.
+workflow names, and `GET /api/runs/<id>` gives the program its run back with every step's result: see
+[Runs and workflows](#runs-and-workflows). No page uses it yet.
 
 ## One chat turn
 
@@ -291,8 +294,9 @@ Turns from before this table existed have no run.
 A workflow is an ordered list of named async functions
 ([`workflows.py`](../apps/agent-chat/src/agent_chat/run/workflows.py)). Each step gets the run's parameters and the results
 of the steps before it. [`example_workflow.py`](../apps/agent-chat/tests/example_workflow.py) is a small one from
-the tests. The server itself has no workflows yet. Each comes from a [use case](../use_cases/README.md): a folder in
-`use_cases/` that the server imports when it starts, and that passes its workflows to `register`.
+the tests. The server itself has no workflows. Each comes from a [use case](../use_cases/README.md): a folder in
+`use_cases/` that the server imports when it starts, and that passes its workflows to `register`. The first one is
+`partnerships-news`: see [adding a use case](adding-a-use-case.md).
 
 An admin may start any workflow. A program may start only those that have its key's name in `allowed_api_keys`, which is
 in lower case and empty unless the workflow says otherwise.
@@ -321,6 +325,12 @@ stateDiagram-v2
   reading, so one over the limit is left out.
 - **Starting twice is safe with an idempotency key.** The same caller, workflow and key give the run that exists
   already, also when it has failed or the parameters differ. Without a key, every request starts a new run.
+- **A step calls a model with `complete`** from `agent_chat.gateways`: one call with the platform's key, without tools,
+  stream or trace. The step adds the tokens to the run with `context.add_usage`.
+- **A step can keep its parts one by one.** `await context.once(item, make)` stores what `make` returned for this item
+  in `step_items`, under the step's idempotency key and the item's name. Another attempt at the step gets the stored
+  result instead of calling `make` again. It is for a step that does many things of one kind, such as a model call per
+  article. The item's result is JSON with the same limit as a step's, and an item that raises is not stored.
 
 ### After a restart
 
@@ -328,7 +338,7 @@ When the server starts, it goes on with every workflow run that is still `queued
 not repeated; their stored results are used. The step that was cut short is marked `interrupted` and **runs again from
 its beginning**, which doesn't count as one of its attempts. So a step with an effect in another system must not assume
 that it is the first try: it should send its idempotency key along, or check first. The key is the same in every
-attempt.
+attempt. What the step did with `context.once` before it was cut short is not done again: it gets the stored results.
 
 A run fails instead of going on when:
 
@@ -342,7 +352,7 @@ A run fails instead of going on when:
 | Request | For | Answer |
 |---|---|---|
 | `GET /api/runs?kind=&status=` | signed-in people: their own runs; admins: everyone's | the newest 200, without parameters and steps |
-| `GET /api/runs/<id>` | the same | the run with its parameters and every attempt at its steps, else `404` |
+| `GET /api/runs/<id>` | the same, and programs: the runs that ran as their API key | the run with its parameters and every attempt at its steps, with each step's result; else `404` |
 | `POST /api/workflows/<name>/runs` | admins, from the platform's own pages; programs whose API key the workflow names | `202` with `runId` and `status`; `200` for a run that exists already; `400` for parameters that are too large; `404` for a workflow that doesn't exist or that the program may not start |
 | `DELETE /api/runs/<id>` | admins, from the platform's own pages | `200` once the workflow run and its steps are deleted; `409` while it is queued or running; `404` for a chat turn's run, which is deleted with its conversation |
 
@@ -352,7 +362,10 @@ Authorization: Bearer <key from API_KEYS>
 { "parameters": { ... }, "idempotencyKey": "optional, at most 200 characters" }
 ```
 
-A program can't read runs. To see how far its run is, it can send the same request again with the same idempotency key.
+A program reads a run that it started with `GET /api/runs/<id>` and the same API key: how far it is, and when it has
+succeeded, the result, which is the `output` of its last step. It can't list runs, and gets `404` for a run that ran as
+anyone else. A worked example is in
+[the first use case's README](../use_cases/partnerships_news/README.md#reading-the-results-from-another-app).
 
 ## Prompt versions
 
@@ -374,6 +387,7 @@ erDiagram
   spans |o--o{ spans : "parent_id"
   turns |o--o| runs : "a chat turn's"
   runs ||--o{ steps : "has"
+  runs ||--o{ step_items : "has"
   conversations {
     text id PK
     text owner "email, or api:name"
@@ -442,6 +456,12 @@ erDiagram
     bigint started_at
     bigint ended_at
   }
+  step_items {
+    text idempotency_key PK "run, step and item"
+    text run_id FK
+    text output "JSON"
+    bigint created_at
+  }
   prompt_versions {
     integer id PK
     text key "agent and field"
@@ -453,8 +473,8 @@ erDiagram
 ```
 
 Times are milliseconds since 1970 (UTC). Deleting a conversation deletes its turns, their spans and their runs. Deleting
-a workflow run deletes its steps. `parent_id` is not a declared foreign key. `prompt_versions` has no link in the schema
-either: a trace names the versions in its attributes.
+a workflow run deletes its steps and their items. `parent_id` is not a declared foreign key. `prompt_versions` has no
+link in the schema either: a trace names the versions in its attributes.
 
 ## Limits of the current deployment
 
