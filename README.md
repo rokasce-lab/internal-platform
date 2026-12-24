@@ -1,0 +1,78 @@
+# internal-platform
+
+Monorepo for the AI adoption internal platform.
+
+| App | What it is | URL |
+|---|---|---|
+| [`apps/agent-chat`](apps/agent-chat) | The server (Python, FastAPI). Agentic harness PoC: orchestrator → domain agents → MCP gateway; sign-in for every page | https://internal-platform.internal.example |
+| [`apps/agent-chat-ui`](apps/agent-chat-ui) | All the pages, one React app (Aurora ReactKit) with one menu: chat, business context (`/business-context/`: products, builds, versions, and an editor of their text, except files uploaded via GitLab; for the service's admins), debug panel, agent prompts. Static files the server serves | same |
+
+Decisions behind the PoC are in the AI adoption repo, agentic stream decision log (2026-12-17, grilling G1–G34).
+
+Backend services are Python; only the pages are TypeScript.
+
+## Deployment (vibe app environment)
+
+The repo lives at GitLab `[REDACTED-GITLAB-PATH]` with the `vibe-app` topic. The vibe environment deploys **one image per repo**, so:
+
+- the root [`Dockerfile`](Dockerfile) builds the server and the pages into one image, running the tests of both. The business-context page is the admin page of business-context-service, which stays a separate service: agent-chat passes `/business-context/api/` on to it (`BUSINESS_CONTEXT_URL`). People sign in here; agent-chat tells the service who is asking (`BUSINESS_CONTEXT_TOKEN`), and the service's `ADMINS` decides who may use the page. Uploads pass through here too, so this app's route must allow request bodies as large as the service's does;
+- the pages' kit (Aurora ReactKit) comes from the private registry, read anonymously; if the registry ever wants a token, the pages' stage takes it as the optional build secret `npm_token` (the shared build-image component would need a way to pass `--secret`);
+- [`.gitlab-ci.yml`](.gitlab-ci.yml) publishes the image on every commit to `main`, tagged with the short SHA;
+- the URL comes from the repo name: `internal-platform.internal.example`.
+
+A second app with its own image can't be deployed as a vibe app without changing this (decision G13; still the case on 2026-12-18), hence the pages inside agent-chat's image.
+
+Configuration and secrets are GitLab CI/CD variables; see [`apps/agent-chat/.env.example`](apps/agent-chat/.env.example). The only persistent path is `/data`.
+
+## agent-chat
+
+```
+Chat page (React, AI SDK's useChat)
+  └─ server (FastAPI): orchestrator (routes only, calls agents in parallel)
+       ├─ finance agent        ─┐  in-process; own gateway service account;
+       ├─ nordsec-base agent   ─┴─ tools allowed by backend prefix → MCP gateway
+       └─ apps-data agent (nexos.ai, over HTTP)
+Models: nexos.ai, one model for every agent.
+```
+
+| In `apps/agent-chat/src/agent_chat` | |
+|---|---|
+| `main.py` | the app: sign-in, conversations, traces, the pages' files |
+| `chat.py` | asking a question: the page's stream and the tool API |
+| `runs.py` | chat turns that go on when the request is cut |
+| `definitions.py` | what the agents are: default prompts, gateway accounts, allowed tools |
+| `prompts.py` | the prompts as admins edited them at `/admin/prompts`, with versions |
+| `agents.py` | one turn: the orchestrator calling the domain agents and the external one |
+| `loop.py` | one agent run: model call, tool calls, repeat |
+| `messages.py` | the chat page's message format (the AI SDK's UI messages and stream) |
+| `tracer.py`, `db.py` | traces and conversations in SQLite |
+| `business_context.py` | the pass-through to business-context-service |
+
+- **Auth:** sign-in with a user list in `APP_USERS` (also the allowlist). Agents reach the MCP gateway with service accounts, so the gateway audit sees only them; the app's trace is the record of who asked. Per-user identity through mcp-auth OAuth is the next iteration.
+- **Tracing:** every turn is stored as a span tree (orchestrator, agents, model calls with tokens and latency, MCP tool calls with arguments and results, external agent calls). Step cards show in the chat; `/debug` shows the waterfall and full payloads. People see their own traces, `ADMIN_EMAILS` see all.
+- **Tool API:** `POST /api/agent` with `Authorization: Bearer <key from API_KEYS>` and `{ "message": "...", "conversationId": "optional" }` waits up to 10 s. If the run is done it returns `200 { status: "done", answer, runId, conversationId, traceUrl }` (or `status: "error"` with `error`). Otherwise it returns `202 { status: "running", pollUrl, ... }`: `GET` the `pollUrl` with the same key every few seconds until the status changes. This is because a proxy in the vibe environment cuts every request at ~15 s.
+- **Long turns:** for the same reason, chat turns run on the server, apart from the request (`runs.py`). The browser reconnects to `GET /api/chat/<id>/stream` when a request is cut, and gets a replay plus live output. Stop calls `POST /api/chat/<id>/stop`. Runs are kept in memory, which needs the app to stay at one pod; a restart fails the running turns.
+- **Prompts:** admins (`ADMIN_EMAILS`) edit every agent's prompt at `/admin/prompts`. Each save is a new version; a turn uses the versions current when it starts, and its trace records them. The defaults are in `definitions.py`.
+
+### Run locally
+
+Needs uv (Python 3.14), Node 24 and pnpm 10.17.0.
+
+```bash
+cd apps/agent-chat
+cp .env.example .env.local   # fill it in; set DATA_DIR=./data
+uv run agent-chat-hash-password you@nordsec.com 'a password'   # paste into APP_USERS
+uv run --env-file .env.local agent-chat   # the API, http://localhost:3000
+uv run pytest
+
+cd ../agent-chat-ui          # in a second terminal
+pnpm install
+pnpm dev                     # the pages, http://localhost:5173; their API is the server above
+pnpm mock                    # or, without a server: http://localhost:5173/business-context/ with made-up products
+pnpm test && pnpm typecheck
+```
+
+### Not yet confirmed
+
+- **nexos apps-data agent:** [`agents.py`](apps/agent-chat/src/agent_chat/agents.py) calls it on the chat completions endpoint with the agent id as `model` and an agent-scope key in `X-Api-Key`, the same call legal-monitor makes. Not yet tried against the real agent.
+- **ToolHive handshake:** the MCP client skips the newer protocol discovery and starts with `initialize`. Check against the gateway on the first run.

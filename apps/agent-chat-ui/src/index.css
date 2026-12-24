@@ -1,0 +1,214 @@
+/* Aurora ReactKit: Tailwind 4, design tokens and base styles. Its preflight resets
+   element styles, so the app's own rules below live in a layer that ReactKit's
+   utilities override. */
+@import '@aurora-reactkit/foundations';
+@source '../node_modules/@aurora-reactkit/components/dist/alert';
+@source '../node_modules/@aurora-reactkit/components/dist/badge';
+@source '../node_modules/@aurora-reactkit/components/dist/button';
+@source '../node_modules/@aurora-reactkit/components/dist/form';
+@source '../node_modules/@aurora-reactkit/components/dist/form-field';
+@source '../node_modules/@aurora-reactkit/components/dist/icon';
+@source '../node_modules/@aurora-reactkit/components/dist/input';
+@source '../node_modules/@aurora-reactkit/components/dist/label';
+@source '../node_modules/@aurora-reactkit/components/dist/link';
+@source '../node_modules/@aurora-reactkit/components/dist/modal';
+@source '../node_modules/@aurora-reactkit/components/dist/spinner';
+@source '../node_modules/@aurora-reactkit/components/dist/stack';
+@source '../node_modules/@aurora-reactkit/components/dist/status-message';
+@source '../node_modules/@aurora-reactkit/components/dist/table';
+@source '../node_modules/@aurora-reactkit/components/dist/tabs';
+@source '../node_modules/@aurora-reactkit/components/dist/text';
+@source '../node_modules/@aurora-reactkit/components/dist/textarea';
+@source '../node_modules/@aurora-reactkit/components/dist/toast';
+
+@layer base {
+  /* The app's palette, mapped onto ReactKit's semantic tokens. */
+  :root {
+    --bg: var(--bg-secondary);
+    --panel: var(--bg-primary);
+    --border: var(--border-primary);
+    --text: var(--text-primary);
+    --muted: var(--text-tertiary);
+    --accent: var(--text-accent);
+    --error: var(--text-critical);
+    --ok: var(--text-success);
+    --running: var(--text-warning);
+    font-size: 14px;
+    color: var(--text);
+    background: var(--bg);
+  }
+
+  /* Preflight removes heading sizes and spacing; restore them for page text. */
+  h1 { font-size: 1.6em; font-weight: 600; margin: 0.4em 0; }
+  h2 { font-size: 1.25em; font-weight: 600; margin: 0.4em 0; }
+  h3 { font-size: 1.05em; font-weight: 600; }
+  p { margin: 0.5em 0; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  pre {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px;
+    overflow: auto;
+    max-height: 420px;
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+}
+
+@layer components {
+.muted { color: var(--muted); }
+.error { color: var(--error); }
+
+/* login */
+.login { max-width: 360px; margin: 12vh auto; padding: 0 16px; }
+.login-form { display: flex; flex-direction: column; gap: 12px; }
+
+/* every page: the sidebar, and the page beside it */
+.shell { display: flex; height: 100vh; }
+.sidebar {
+  width: 260px;
+  border-right: 1px solid var(--border);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  gap: 12px;
+}
+.sidebar nav { display: flex; flex-direction: column; gap: 2px; }
+.sidebar .conversations { flex: 1; overflow: auto; border-top: 1px solid var(--border); padding-top: 12px; }
+.sidebar nav a {
+  color: var(--text);
+  padding: 6px 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sidebar nav a.active { background: #eef2fd; }
+.sidebar-footer { margin-top: auto; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+
+.page { flex: 1; overflow: auto; min-width: 0; }
+@media (max-width: 700px) {
+  .shell { flex-direction: column; }
+  .sidebar { width: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+  .sidebar .pages { flex-flow: row wrap; }
+  .sidebar .conversations { flex: none; max-height: 20vh; }
+}
+
+.chat { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.messages { flex: 1; overflow: auto; padding: 24px; display: flex; flex-direction: column; gap: 16px; }
+.empty { margin: auto; text-align: center; max-width: 480px; }
+.message { max-width: 820px; width: 100%; display: flex; flex-direction: column; gap: 8px; }
+.message.user { align-self: flex-end; align-items: flex-end; }
+.message.user .text { background: #eef2fd; padding: 8px 12px; border-radius: 10px; }
+.text { white-space: pre-wrap; line-height: 1.5; }
+.text.sub { color: #333; border-left: 3px solid var(--border); padding-left: 8px; }
+.trace-link { font-size: 12px; }
+.composer { display: flex; gap: 8px; padding: 12px 24px 20px; border-top: 1px solid var(--border); background: var(--panel); }
+.composer { align-items: flex-end; }
+.composer-input { flex: 1; }
+.composer-input textarea { resize: none; }
+
+/* step cards */
+.card { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); padding: 8px 12px; }
+.card > summary { cursor: pointer; font-weight: 500; }
+.card.running > summary { color: var(--running); }
+.card.failed > summary { color: var(--error); }
+.card[open] { display: flex; flex-direction: column; gap: 8px; }
+.subtool { margin-left: 8px; font-size: 13px; }
+.subtool > summary { cursor: pointer; color: var(--muted); }
+
+/* debug panel */
+.debug { max-width: 1200px; margin: 0 auto; padding: 24px; }
+.debug table { width: 100%; border-collapse: collapse; background: var(--panel); }
+.debug th, .debug td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); }
+.turn { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin: 16px 0; }
+.turn h2 { font-size: 16px; margin: 0 0 4px; }
+.spans { border-top: 1px solid var(--border); margin: 12px 0; }
+.span > summary {
+  display: grid;
+  grid-template-columns: minmax(260px, 2fr) minmax(200px, 1.4fr) 3fr;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 0;
+  border-bottom: 1px solid #f0f0f0;
+  cursor: pointer;
+  list-style: none;
+}
+.span > summary::-webkit-details-marker { display: none; }
+.span-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.span-facts { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.kind {
+  font-size: 10px;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #eee;
+  color: #555;
+}
+.span.agent .kind { background: #e3ebff; color: #2d5bd7; }
+.span.model .kind { background: #f3e8ff; color: #7a3fc4; }
+.span.tool .kind { background: #e5f6ec; color: #237a49; }
+.span.external .kind { background: #fff1db; color: #a46a00; }
+.span.error .span-label { color: var(--error); }
+.bar-track { position: relative; height: 10px; background: #f4f4f6; border-radius: 3px; }
+.bar { position: absolute; top: 0; bottom: 0; background: var(--accent); border-radius: 3px; opacity: 0.7; }
+.span.model .bar { background: #7a3fc4; }
+.span.tool .bar { background: #237a49; }
+.span.external .bar { background: #a46a00; }
+.span.error .bar { background: var(--error); }
+.span-body { padding: 8px 0 12px; display: flex; flex-direction: column; gap: 6px; }
+
+/* ---- Markdown answers --------------------------------------------------- */
+.sub { color: #333; border-left: 3px solid var(--border); padding-left: 8px; }
+.markdown { line-height: 1.55; overflow-wrap: anywhere; }
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
+.markdown p, .markdown ul, .markdown ol, .markdown table, .markdown pre, .markdown blockquote { margin: 0 0 10px; }
+.markdown ul, .markdown ol { padding-left: 22px; }
+.markdown ul { list-style: disc; }
+.markdown ol { list-style: decimal; }
+.markdown li { margin: 2px 0; }
+.markdown h1, .markdown h2, .markdown h3, .markdown h4 { margin: 16px 0 8px; line-height: 1.3; }
+.markdown h1 { font-size: 1.3em; }
+.markdown h2 { font-size: 1.15em; }
+.markdown h3, .markdown h4 { font-size: 1em; }
+.markdown code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; background: #f2f2f4; padding: 1px 4px; border-radius: 4px; }
+.markdown pre { background: #f6f6f8; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; overflow-x: auto; white-space: pre; }
+.markdown pre code { background: none; padding: 0; }
+.markdown blockquote { border-left: 3px solid var(--border); padding-left: 10px; color: var(--muted); }
+.markdown table { border-collapse: collapse; display: block; overflow-x: auto; max-width: 100%; font-size: 0.95em; }
+.markdown th, .markdown td { border: 1px solid var(--border); padding: 5px 10px; text-align: left; }
+.markdown th { background: #f6f6f8; font-weight: 600; }
+.markdown td { font-variant-numeric: tabular-nums; }
+.markdown hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
+
+/* ---- Charts ------------------------------------------------------------- */
+.chart { margin: 4px 0 12px; padding: 12px 12px 6px; border: 1px solid var(--border); border-radius: 10px; background: #ffffff; }
+.chart figcaption { font-weight: 600; margin-bottom: 8px; color: #191919; }
+.chart-plot { height: 280px; }
+.chart-table { margin-top: 6px; font-size: 0.9em; }
+.chart-table summary, .chart-pending summary { cursor: pointer; color: var(--muted); }
+.chart-table table { margin-top: 6px; }
+.chart-pending { margin: 0 0 10px; font-size: 0.9em; }
+
+/* ---- Admin: agent prompts ----------------------------------------------- */
+.prompts { max-width: 1000px; }
+.prompt-nav { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0 20px; }
+.prompt-agent { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 20px; }
+.prompt-agent h2 code { font-size: 0.7em; font-weight: normal; }
+.prompt { margin: 12px 0 24px; }
+.prompt-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.prompt-head h3 { margin: 0; font-size: 1em; }
+.prompt-form .prompt-text { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.45; resize: vertical; }
+.prompt-actions { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.prompt-actions > :first-child { flex: 1 1 0; min-width: 0; }
+.prompt-actions button { flex: none; }
+.prompt-footer { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; font-size: 0.92em; }
+.prompt-footer summary { cursor: pointer; color: var(--muted); }
+.prompt-footer pre { white-space: pre-wrap; background: #f6f6f8; border: 1px solid var(--border); border-radius: 6px; padding: 8px; font-size: 12px; }
+.prompt-history { padding-left: 18px; list-style: decimal; }
+}
