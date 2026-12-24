@@ -118,6 +118,16 @@ async def own_pages_only(request: Request) -> None:
 SignedIn = Annotated[User, Depends(_signed_in)]
 
 
+async def _admin(user: SignedIn) -> User:
+    """404 for everyone else, so that the existence of what is behind it isn't advertised."""
+    if not user.is_admin:
+        raise HTTPException(404, "Not found.")
+    return user
+
+
+Admin = Annotated[User, Depends(_admin)]
+
+
 def return_path(target: str | None) -> str:
     """Where to go after signing in: a plain path of this site (/business-context/), perhaps with what is open on that
     page (#/products/acme), else the chat."""

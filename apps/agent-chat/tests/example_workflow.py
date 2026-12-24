@@ -1,8 +1,8 @@
-"""The smallest useful workflow: the tests run it, and it shows how one is written. The server doesn't offer it."""
+"""The smallest useful workflow: the tests run it, and it shows how one is written."""
 
 from typing import Any
 
-from .workflows import Step, StepContext, Workflow
+from agent_chat.workflows import Step, StepContext, Workflow
 
 
 async def split(context: StepContext) -> list[str]:
@@ -14,4 +14,6 @@ async def count(context: StepContext) -> dict[str, Any]:
     return {"words": len(words), "longest": max(words, key=len, default="")}
 
 
-WORD_COUNT = Workflow("word-count", "1", (Step("split", split), Step("count", count, timeout_s=5)))
+WORD_COUNT = Workflow(
+    "word-count", "1", (Step("split", split), Step("count", count, timeout_s=5)), allowed_api_keys=("evals", "other")
+)

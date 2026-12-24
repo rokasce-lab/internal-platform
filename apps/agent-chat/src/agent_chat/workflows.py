@@ -42,8 +42,8 @@ class GiveUp(Exception):
 class RunsAs:
     """Whose rights a run has."""
 
-    kind: Literal["person", "api_key", "service"]
-    name: str  # the person's email, the API key's name in API_KEYS, or the service identity's name
+    kind: Literal["person", "api_key"]
+    name: str  # the person's email, or the API key's name in API_KEYS
     subject: str | None = None  # the sign-in provider's id for the person
 
 
@@ -56,13 +56,9 @@ class StepContext:
     idempotency_key: str  # the same in every attempt, also after a restart
     attempt: int
 
-    def item_key(self, item: str) -> str:
-        """For a step with one effect per item, such as an email to each of several people."""
-        return f"{self.idempotency_key}:{item}"
-
-    def add_usage(self, input_tokens: int = 0, output_tokens: int = 0, cost_usd: float | None = None) -> None:
+    def add_usage(self, input_tokens: int = 0, output_tokens: int = 0) -> None:
         """Adds to the run's totals at once, so what a failed attempt used counts too."""
-        db.add_usage(self.run_id, input_tokens, output_tokens, cost_usd)
+        db.add_usage(self.run_id, input_tokens, output_tokens)
 
 
 @dataclass(frozen=True)
@@ -83,6 +79,7 @@ class Workflow:
     name: str
     version: str  # to be changed with the steps: a run is only resumed by the version that started it
     steps: tuple[Step, ...]
+    allowed_api_keys: tuple[str, ...] = ()  # their names in lower case: the programs that may start it
 
     def __post_init__(self) -> None:
         if not NAME.fullmatch(self.name) or not self.steps:
@@ -90,9 +87,13 @@ class Workflow:
         if len({step.name for step in self.steps}) < len(self.steps):
             raise ValueError(f"Workflow {self.name} has two steps with the same name.")
 
+    def open_to(self, runs_as: RunsAs) -> bool:
+        """Any person here is an admin: run_api.py lets nobody else start one, or have theirs resumed."""
+        return runs_as.kind == "person" or runs_as.name in self.allowed_api_keys
+
 
 class UnknownWorkflow(LookupError):
-    pass
+    """There is none with this name that the caller may start."""
 
 
 _registered: dict[str, Workflow] = {}
@@ -108,14 +109,14 @@ def start(
     name: str,
     parameters: dict[str, Any],
     runs_as: RunsAs,
-    trigger: Literal["api", "manual", "schedule"],
+    trigger: Literal["api", "manual"],
     idempotency_key: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Returns the run, which goes on in the background, and whether it is new: with an idempotency key this caller has
     used for this workflow before, it is the run from then, whatever the parameters."""
-    if name not in _registered:
+    workflow = _registered.get(name)
+    if not workflow or not workflow.open_to(runs_as):
         raise UnknownWorkflow(name)
-    workflow = _registered[name]
     id, new = db.create_workflow_run(
         name=workflow.name,
         version=workflow.version,
@@ -140,8 +141,8 @@ def resume_unfinished(may_run: Callable[[RunsAs], bool]) -> None:
             problem = f"the server restarted, and there is no workflow {run['name']} any more"
         elif workflow.version != run["version"]:
             problem = f"the server restarted with version {workflow.version} of the workflow, not {run['version']}"
-        elif not may_run(runs_as):
-            problem = f"the server restarted, and {runs_as.name} may no longer run workflows"
+        elif not workflow.open_to(runs_as) or not may_run(runs_as):
+            problem = f"the server restarted, and {runs_as.name} may no longer run this workflow"
         else:
             log.info("Resuming run %s of %s", run["id"], run["name"])
             runs.in_background(_carry_out(workflow, run["id"]))

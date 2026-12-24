@@ -4,8 +4,7 @@ from pathlib import Path
 import httpx
 import pytest
 import standins
-
-from agent_chat.example_workflow import WORD_COUNT
+from example_workflow import WORD_COUNT
 
 GATEWAY_KEYS = {"MCP_KEY_FINANCE": "mcpk_finance", "MCP_KEY_NORDSEC_BASE": "mcpk_base"}
 

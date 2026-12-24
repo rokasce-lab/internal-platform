@@ -136,11 +136,13 @@ name).
 | | The person it ran as | An admin | A program | Anyone else |
 |---|---|---|---|---|
 | Read a run | yes | yes | no (`401`) | no (`404`) |
-| Start a workflow | only if an admin | yes | yes | no (`404`) |
+| Start a workflow | only if an admin | yes | only one that names its key, else `404` | no (`404`) |
+| Delete a workflow run that is over | only if an admin | yes | no (`403`) | no (`404`) |
 
 A workflow runs as whoever started it, and its steps are told who that is. Like conversations, runs go by email. When a
 restart interrupts a workflow run, it is resumed only if whoever it runs as could still start it. So taking an API key
-out of `API_KEYS` and restarting also ends that program's workflow runs.
+out of `API_KEYS` and restarting also ends that program's workflow runs. So does taking its name off the workflow's
+`allowed_api_keys`, for the runs of that workflow.
 
 ## Gateway credentials
 
@@ -254,7 +256,7 @@ still answered.
 | ask questions, as its own service account | act for a person: there is no field for one |
 | continue its own conversations | read or continue anyone else's |
 | poll its own questions | stop a run, list or delete conversations |
-| start a workflow, as itself | read the records of runs, its own included |
+| start a workflow that names its key, as itself | read or delete the records of runs, its own included |
 | | use the apps data agent, which can't carry the program's identity |
 | | read traces, edit prompts or reach business context |
 

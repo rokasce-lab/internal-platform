@@ -34,7 +34,8 @@ get no other admin right: put reviewers there. The fields, and what the list can
 - **The sign-in provider is trusted for `sub`, `email` and `email_verified`.** The allowlist and admin rights go by
   email.
 - **Admins see everything.** People in `ADMIN_EMAILS` can read every conversation, trace and run, including data they
-  couldn't query themselves. They can also edit the prompts that everyone's agents follow, and start workflows.
+  couldn't query themselves. They can also edit the prompts that everyone's agents follow, start any workflow
+  and delete workflow runs.
 - **The gateway decides on data access.** The tool prefix per agent is there to keep agents on topic, not to protect data.
 - **Model output is not trusted to decide access.** The model chooses which allowed tools to call and with what
   arguments, and text in the data can influence it. The credential sets the limit on what it can reach.
@@ -42,8 +43,8 @@ get no other admin right: put reviewers there. The fields, and what the list can
 ## Known gaps
 
 1. **Traces keep full contents, with no retention job.** Questions, prompts, tool arguments and query results stay in
-   SQLite until someone deletes the conversation. The parameters and step results of workflow runs stay for good. The
-   platform doesn't encrypt the file.
+   SQLite until someone deletes the conversation. The parameters and step results of workflow runs stay until an
+   admin deletes the run. The platform doesn't encrypt the file.
 2. **Shared service keys are still the default.** Until `person-assertion` is on, everyone on the allowlist gets the same
    data, and the gateway's log can't tell people apart.
 3. **The hosted apps data agent uses its own identity.** The gateway sees neither the person nor this platform, in either
@@ -60,8 +61,8 @@ get no other admin right: put reviewers there. The fields, and what the list can
     inventory shows that a saved version is in effect, and `/admin/prompts` who saved it.
 11. **Owner teams aren't filled in yet,** and the data classes were written from the agents' descriptions. Their owners
     should confirm both.
-12. **Any API key can start any workflow.** There is no list of who may start which. The server has no workflows yet;
-    settle this before adding one that not every program should start.
+12. **Any admin can start any workflow.** Only programs are limited per workflow: an API key can start, and have resumed,
+    just the workflows that name it in `allowed_api_keys`, which is empty by default.
 
 ## Checked only against stand-ins
 
@@ -85,8 +86,9 @@ systems accept it.
 | Can a session be forged or outlive the allowlist? | `auth.py`: `_kept`, `current_user` | `test_sign_in.py` |
 | Can another site make a change with someone's cookie? | `auth.py`: `own_pages_only` | `test_sign_in.py` |
 | Can someone reach another person's conversation? | `main.py`: `_visible`; `chat.py`: `chat`, `_run_of` | `test_sign_in.py`, `test_chat.py` |
-| Can someone read another person's run, or start a workflow without the right to? | `run_api.py`: `read_run`, `_starter` | `test_runs.py` |
-| Does a run go on after its owner lost access? | `run_api.py`: `may_still_run` | `test_runs.py` |
+| Can someone read another person's run, or start a workflow without the right to? | `run_api.py`: `read_run`, `_starter`; `workflows.py`: `open_to` | `test_runs.py` |
+| Who can delete a run? | `run_api.py`: `delete_run` | `test_runs.py` |
+| Does a run go on after its owner lost access? | `run_api.py`: `may_still_run`; `workflows.py`: `open_to` | `test_runs.py` |
 | Which credential goes to the gateway? | `agents.py`: `_gateway` | `test_chat.py`, `test_delegation.py` |
 | What does the per-person token say? | `delegation.py`: `_mint` | `test_delegation.py` |
 | Can a bad or unreviewed agent be loaded? | `manifests.py`: `_load`, `_read` | `test_manifests.py` |

@@ -91,7 +91,6 @@ def test_steps_run_in_order_and_get_earlier_results(world: World) -> None:
     assert (report.run_id, report.runs_as) == (run["id"], ROOT)
     assert (report.parameters, report.results) == ({"market": "LT"}, before)
     assert report.idempotency_key == run["steps"][2]["idempotencyKey"] == f"{run['id']}:report"
-    assert report.item_key("a") == f"{run['id']}:report:a"
 
 
 def test_a_step_cannot_change_what_others_get(world: World) -> None:
@@ -110,7 +109,7 @@ def test_a_step_cannot_change_what_others_get(world: World) -> None:
 
 def test_a_failing_step_is_tried_again(world: World) -> None:
     def flaky(context: StepContext) -> str:
-        context.add_usage(input_tokens=10, output_tokens=1, cost_usd=0.25)
+        context.add_usage(input_tokens=10, output_tokens=1)
         if context.attempt < 3:
             raise ConnectionError(f"no luck {context.attempt}")
         return "at last"
@@ -122,7 +121,7 @@ def test_a_failing_step_is_tried_again(world: World) -> None:
                                  ("send", 1, "succeeded")]  # fmt: skip
     assert run["steps"][0]["error"] == "ConnectionError: no luck 1"
     assert len({step["idempotencyKey"] for step in run["steps"][:3]}) == 1
-    assert (run["inputTokens"], run["outputTokens"], run["costUsd"]) == (30, 3, 0.75)  # failed attempts cost too
+    assert (run["inputTokens"], run["outputTokens"]) == (30, 3)  # failed attempts count too
 
 
 def test_the_wait_between_attempts_doubles(world: World, monkeypatch: Any) -> None:
@@ -241,15 +240,31 @@ def test_a_run_that_cannot_go_on_after_a_restart_fails(world: World, monkeypatch
     reasons = {
         "version": "the server restarted with version 2 of the workflow, not 1",
         "gone": "the server restarted, and there is no workflow errand any more",
-        "access": "the server restarted, and root@example.com may no longer run workflows",
+        "access": "the server restarted, and root@example.com may no longer run this workflow",
     }
     assert (run["status"], run["error"]) == ("failed", reasons[change])
     assert len(world.errand_steps) == 2
 
 
+def test_a_program_taken_off_a_workflows_list_is_not_resumed(world: World, monkeypatch: Any) -> None:
+    program = RunsAs("api_key", "evals")
+    listed = {"errand": replace(ERRAND, allowed_api_keys=("evals",))}
+    monkeypatch.setattr(workflows, "_registered", listed)
+    kept = cut_short(world, "send", program)
+    assert restart(kept, run_api.may_still_run)["status"] == "succeeded"
+
+    world.errand_steps.clear()
+    dropped = cut_short(world, "send", program)
+    monkeypatch.setattr(workflows, "_registered", {"errand": ERRAND})
+    run = restart(dropped, run_api.may_still_run)  # its key is still in API_KEYS
+    assert run["status"] == "failed"
+    assert run["error"] == "the server restarted, and evals may no longer run this workflow"
+    assert attempts(run) == [("fetch", 1, "succeeded"), ("send", 1, "interrupted")]
+
+
 def test_who_may_still_run(world: World, monkeypatch: Any) -> None:
     program = RunsAs("api_key", "evals")
-    assert [run_api.may_still_run(who) for who in (ROOT, program, RunsAs("service", "nightly"))] == [True] * 3
+    assert [run_api.may_still_run(who) for who in (ROOT, program)] == [True] * 2
     assert not run_api.may_still_run(RunsAs("person", "ana@example.com"))  # no admin
     monkeypatch.setenv("API_KEYS", "other:key-2")
     monkeypatch.setenv("OIDC_ALLOWED_DOMAIN", "example.org")
@@ -272,10 +287,11 @@ def test_the_same_idempotency_key_gives_the_same_run(world: World) -> None:
             start(ROOT, None),
             start(ROOT, None),
             start(ROOT, "monday", "word-count"),
-            start(RunsAs("api_key", ROOT.name), "monday"),
+            start(RunsAs("person", "evals"), "monday", "word-count"),
+            start(RunsAs("api_key", "evals"), "monday", "word-count"),
         ]
         assert all(new for _, new in others)
-        assert len({first, *(id for id, _ in others)}) == 6
+        assert len({first, *(id for id, _ in others)}) == 7
         for id, _ in others:
             await _until(lambda id=id: over(id))
         assert sum(context.run_id == first for context in world.errand_steps) == 3
@@ -316,7 +332,7 @@ def test_a_chat_turn_is_recorded_as_a_run(ana: httpx.Client, world: World) -> No
     )
     assert (run["status"], run["error"], run["startedAt"]) == ("succeeded", None, turn["startedAt"])
     assert run["endedAt"] >= run["startedAt"]
-    assert (run["inputTokens"], run["outputTokens"], run["costUsd"]) == (40, 8, None)  # four model calls
+    assert (run["inputTokens"], run["outputTokens"]) == (40, 8)  # four model calls
 
 
 def test_the_usage_of_a_hosted_agent_counts(ana: httpx.Client, world: World, monkeypatch: Any) -> None:
@@ -359,7 +375,7 @@ def test_a_turn_that_died_with_the_server_is_a_failed_run(world: World) -> None:
 def test_a_turn_and_its_run_are_stored_together(world: World) -> None:
     db.create_conversation("c1", "ana@example.com", "Q")
     db._run("INSERT INTO runs (id, kind, name, trigger, runs_as_kind, runs_as, status, created_at) "
-            "VALUES ('t1', 'workflow', 'x', 'api', 'service', 'x', 'failed', 1)")  # fmt: skip
+            "VALUES ('t1', 'workflow', 'x', 'api', 'api_key', 'x', 'failed', 1)")  # fmt: skip
     with pytest.raises(Exception, match="UNIQUE"):
         db.insert_turn("t1", "c1", "ana@example.com", "ui", "Q")
     assert db.list_turns("c1") == []
@@ -423,7 +439,44 @@ def test_who_may_start_a_workflow(visitor: httpx.Client, monkeypatch: Any) -> No
     assert status(headers={"sec-fetch-site": "same-site"}) == 403
     assert status(headers={"authorization": "Bearer wrong"}) == 401  # the session doesn't stand in for a wrong key
     assert status(path="/api/workflows/nothing/runs") == status(path="/api/workflows/nothing/runs", headers=KEY) == 404
+    assert status(path="/api/workflows/errand/runs", headers=KEY) == 404  # it names no API keys
+    monkeypatch.setenv("API_KEYS", "evals:key-1,third:key-3")
+    assert status(headers={"authorization": "Bearer key-3"}) == 404  # it names others
     assert db.list_runs() == []
+    assert status(path="/api/workflows/errand/runs") == 202  # an admin may start any
+    wait_for(lambda: over(db.list_runs()[0]["id"]))
+
+
+def test_an_admin_deletes_a_workflow_run_that_is_over(visitor: httpx.Client, world: World) -> None:
+    world.model = lambda messages: "Hello."
+    ask(sign_in(visitor), "Hi")
+    chat = db.list_turns("c1")[0]["id"]
+    gone, kept = [visitor.post(START, json=TEXT, headers=KEY).json()["runId"] for _ in range(2)]
+    for id in (gone, kept):
+        wait_for(lambda id=id: over(id))
+    unfinished, _ = db.create_workflow_run("errand", "1", "manual", ("person", ROOT.name, None), "{}", None)
+
+    def status(id: str, **request: Any) -> int:
+        return visitor.delete(f"/api/runs/{id}", **request).status_code
+
+    assert status(gone) == status(chat) == 404  # no admin
+    visitor.cookies.clear()
+    assert status(gone) == status(gone, headers={"authorization": "Bearer key-1"}) == 401
+    assert status(gone, headers=KEY) == 403  # not from the app's own pages
+    root = sign_in(visitor, "root@example.com")
+    assert status(gone, headers={"sec-fetch-site": "same-site"}) == 403
+    assert status("none") == status(chat) == 404  # a turn's run goes with its conversation
+    assert status(unfinished) == 409
+    db.start_run(unfinished)
+    assert status(unfinished) == 409
+    assert len(db.list_runs()) == 4
+
+    assert status(gone) == 200
+    assert root.get(f"/api/runs/{gone}").status_code == status(gone) == 404
+    assert {run["id"] for run in db.list_runs()} == {chat, kept, unfinished}
+    assert {row["run_id"] for row in db._run("SELECT run_id FROM steps")} == {kept}
+    db.finish_run(unfinished, "failed", "no luck")
+    assert status(unfinished) == 200
 
 
 def test_bad_starts(visitor: httpx.Client) -> None:

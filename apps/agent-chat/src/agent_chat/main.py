@@ -4,7 +4,7 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Any
 from urllib.parse import urlencode
 
 import uvicorn
@@ -170,16 +170,6 @@ async def remove(id: str, user: auth.SignedIn) -> dict[str, Any]:
     return {}
 
 
-async def _admin(user: auth.SignedIn) -> auth.User:
-    """404 for everyone else, so that the page's existence isn't advertised."""
-    if not user.is_admin:
-        raise HTTPException(404, "Not found.")
-    return user
-
-
-Admin = Annotated[auth.User, Depends(_admin)]
-
-
 async def _inventory_reader(user: auth.SignedIn) -> None:
     """Admins, and those who may read this and nothing else of the admins'."""
     if not user.is_admin and user.email not in settings.inventory_readers():
@@ -200,12 +190,12 @@ class PromptChange(BaseModel):
 
 
 @app.get("/api/prompts")
-async def list_prompts(user: Admin) -> list[dict[str, Any]]:
+async def list_prompts(user: auth.Admin) -> list[dict[str, Any]]:
     return prompts.listing()
 
 
 @app.post("/api/prompts/{key}", dependencies=[own_pages_only])
-async def change_prompt(key: str, change: PromptChange, user: Admin) -> dict[str, str]:
+async def change_prompt(key: str, change: PromptChange, user: auth.Admin) -> dict[str, str]:
     if key not in prompts.editable():
         raise HTTPException(404, "Not found.")
     try:

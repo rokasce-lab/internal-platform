@@ -86,7 +86,6 @@ CREATE TABLE IF NOT EXISTS runs (
   error TEXT,
   input_tokens BIGINT NOT NULL DEFAULT 0,
   output_tokens BIGINT NOT NULL DEFAULT 0,
-  cost_usd DOUBLE PRECISION,
   created_at BIGINT NOT NULL,
   started_at BIGINT,
   ended_at BIGINT,
@@ -109,18 +108,6 @@ CREATE TABLE IF NOT EXISTS steps (
   ended_at BIGINT,
   UNIQUE (run_id, position, attempt)
 );
-CREATE TABLE IF NOT EXISTS approvals (
-  id TEXT PRIMARY KEY,
-  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-  step_name TEXT NOT NULL,
-  status TEXT NOT NULL,
-  request TEXT,
-  requested_at BIGINT NOT NULL,
-  decided_by TEXT,
-  decided_at BIGINT,
-  note TEXT
-);
-CREATE INDEX IF NOT EXISTS approvals_run ON approvals(run_id);
 """
 
 RESTARTED = "the server restarted during this turn"
@@ -314,7 +301,7 @@ def list_prompt_versions(key: str) -> list[dict[str, Any]]:
 
 _RUN = """runs.id, runs.kind, runs.name, runs.version, runs.trigger, runs.runs_as_kind AS "runsAsKind",
   runs.runs_as AS "runsAs", runs.runs_as_subject AS "runsAsSubject", runs.status, runs.error,
-  runs.input_tokens AS "inputTokens", runs.output_tokens AS "outputTokens", runs.cost_usd AS "costUsd",
+  runs.input_tokens AS "inputTokens", runs.output_tokens AS "outputTokens",
   runs.created_at AS "createdAt", runs.started_at AS "startedAt", runs.ended_at AS "endedAt",
   turns.conversation_id AS "conversationId", runs.turn_id AS "turnId"
 """
@@ -355,14 +342,11 @@ def finish_run(id: str, status: str, error: str | None) -> None:
     _run("UPDATE runs SET status = ?, error = ?, ended_at = ? WHERE id = ?", status, error, now(), id)
 
 
-def add_usage(run_id: str, input_tokens: int, output_tokens: int, cost_usd: float | None = None) -> None:
-    """The cost stays empty until someone knows one."""
+def add_usage(run_id: str, input_tokens: int, output_tokens: int) -> None:
     _run(
         "UPDATE runs SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ? WHERE id = ?",
         *(input_tokens, output_tokens, run_id),
     )
-    if cost_usd is not None:
-        _run("UPDATE runs SET cost_usd = COALESCE(cost_usd, 0) + ? WHERE id = ?", cost_usd, run_id)
 
 
 def list_runs(kind: str | None = None, status: str | None = None, person: str | None = None) -> list[dict[str, Any]]:
@@ -397,8 +381,13 @@ def get_run(id: str) -> dict[str, Any] | None:
     return found[0] | {"parameters": clean(json.loads(found[0]["parameters"])), "steps": steps}
 
 
+def delete_run(id: str) -> None:
+    """With its steps."""
+    _run("DELETE FROM runs WHERE id = ?", id)
+
+
 def unfinished_workflow_runs() -> list[dict[str, Any]]:
-    """The oldest first. Not those waiting for something."""
+    """The oldest first."""
     return _run(
         f"""SELECT {_RUN} FROM runs LEFT JOIN turns ON turns.id = runs.turn_id
             WHERE runs.kind = 'workflow' AND runs.status IN ('queued', 'running') ORDER BY runs.created_at, runs.id"""

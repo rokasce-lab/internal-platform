@@ -1,4 +1,4 @@
-"""Reading the run records, and starting a workflow by hand or from a program."""
+"""Reading and deleting the run records, and starting a workflow by hand or from a program."""
 
 from typing import Annotated, Any, Literal
 
@@ -11,7 +11,7 @@ from .workflows import RunsAs
 router = APIRouter()
 
 Kind = Literal["chat", "workflow"]
-Status = Literal["queued", "running", "waiting", "succeeded", "failed", "cancelled"]
+Status = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 
 
 @router.get("/api/runs")
@@ -28,6 +28,18 @@ async def read_run(id: str, user: auth.SignedIn) -> dict[str, Any]:
     if not run or not (own or user.is_admin):
         raise HTTPException(404, "Not found.")
     return run
+
+
+@router.delete("/api/runs/{id}", dependencies=[Depends(auth.own_pages_only)])
+async def delete_run(id: str, user: auth.Admin) -> dict[str, Any]:
+    """A workflow run that is over, with its steps (G23). A chat turn's run is deleted with its conversation."""
+    run = db.get_run(id)
+    if not run or run["kind"] != "workflow":
+        raise HTTPException(404, "Not found.")
+    if run["status"] in ("queued", "running"):
+        raise HTTPException(409, "This run isn't over yet.")
+    db.delete_run(id)
+    return {}
 
 
 async def _starter(request: Request) -> RunsAs:
@@ -72,10 +84,7 @@ async def start_workflow(
 
 
 def may_still_run(runs_as: RunsAs) -> bool:
-    """Whether they could start a workflow now: asked before resuming one of theirs."""
-    match runs_as.kind:
-        case "person":
-            return oidc.allowed(runs_as.name) and auth.is_admin(runs_as.name)
-        case "api_key":
-            return runs_as.name in settings.pairs("API_KEYS")
-    return True
+    """Whether they still have the access they started a workflow with: asked before resuming one of theirs."""
+    if runs_as.kind == "person":
+        return oidc.allowed(runs_as.name) and auth.is_admin(runs_as.name)
+    return runs_as.name in settings.pairs("API_KEYS")

@@ -72,8 +72,8 @@ Models: nexos.ai, one model for every agent, unless its file names another.
 | `main.py` | the app: sign-in, conversations, traces, the pages' files |
 | `chat.py` | asking a question: the page's stream and the tool API |
 | `runs.py` | chat turns that go on when the request is cut |
-| `workflows.py`, `example_workflow.py` | fixed jobs of several steps, resumed after a restart; the example is for the tests |
-| `run_api.py` | reading the records of runs, starting a workflow |
+| `workflows.py` | fixed jobs of several steps, resumed after a restart |
+| `run_api.py` | reading and deleting the records of runs, starting a workflow |
 | `manifests.py` | loads and checks the agents' files in [`agents/`](agents): default prompts, gateway accounts, allowed tools |
 | `inventory.py` | the list of every agent, for admins and `INVENTORY_READERS` at `/api/agents` |
 | `definitions.py` | the orchestrator's default prompt |

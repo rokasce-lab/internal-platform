@@ -184,8 +184,9 @@ doesn't.
 | Task | How |
 |---|---|
 | See why a turn failed | `/debug`, then the conversation. Admins see everyone's. |
-| Delete someone's data | Delete their conversations, which also deletes the traces and the turns' runs. There is no bulk delete. Workflow runs can only be deleted in the database: `PRAGMA foreign_keys = ON`, then delete their rows in `runs`, which takes the steps along. |
-| Start a workflow | `POST /api/workflows/<name>/runs` with an API key: see [endpoints](architecture.md#endpoints). |
+| Delete someone's data | Delete their conversations, which also deletes the traces and the turns' runs. There is no bulk delete. Workflow runs are deleted one by one: see below. |
+| Delete a workflow run | As an admin, once it is over: `DELETE /api/runs/<id>`, which takes its steps along. There is no page for it yet; in the browser's console on one of the platform's pages: `await fetch('/api/runs/<id>', { method: 'DELETE' })`. Its idempotency key can then start a new run. |
+| Start a workflow | `POST /api/workflows/<name>/runs` with an API key that the workflow names in `allowed_api_keys`: see [endpoints](architecture.md#endpoints). |
 | Sign everyone out | Change `SESSION_SECRET` and restart. |
 | Add a program to the tool API | Give it a gateway service account, then add its name to both `API_KEYS` and `API_GATEWAY_KEYS`. |
 | Add or change an agent | Edit its file in `agents/`, and set its variables before deploying: see [agents.md](agents.md#add-an-agent). |

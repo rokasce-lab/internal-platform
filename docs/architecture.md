@@ -86,8 +86,8 @@ and says who is asking; the service decides what they may do.
 **The list of agents.** `GET /api/agents` answers admins and `INVENTORY_READERS` with the orchestrator and every
 loaded agent, as JSON: see [the inventory](agents.md#the-inventory).
 
-**Workflows.** `POST /api/workflows/<name>/runs` starts a fixed job of several steps, for an admin or a program: see
-[Runs and workflows](#runs-and-workflows). No page uses it yet.
+**Workflows.** `POST /api/workflows/<name>/runs` starts a fixed job of several steps, for an admin or a program that the
+workflow names: see [Runs and workflows](#runs-and-workflows). No page uses it yet.
 
 ## One chat turn
 
@@ -181,21 +181,20 @@ table, `runs`, which says who it ran as, what started it, how it ended, when, an
 | Details | its trace, by `turn_id`. The run has the same id as the turn | its rows in `steps` |
 | After a restart | failed | resumed |
 
-`runs_as_kind` is `person`, `api_key` or `service`, and `runs_as` the email or name. Nothing runs as a `service` yet, or
-with the trigger `schedule`: they are for scheduled runs. The `waiting` status and the `approvals` table are for steps
-that wait for someone's approval, also still to come.
+`runs_as_kind` is `person` or `api_key`, and `runs_as` the email or the key's name.
 
 A chat turn is recorded as a run, but not run by the workflow runner. Its tokens are the sum of its model calls.
-`cost_usd` stays empty, as the platform doesn't know the models' prices. Turns from before this table existed have no
-run.
+Turns from before this table existed have no run.
 
 ### The workflow runner
 
 A workflow is an ordered list of named async functions
 ([`workflows.py`](../apps/agent-chat/src/agent_chat/workflows.py)). Each step gets the run's parameters and the results
-of the steps before it. [`example_workflow.py`](../apps/agent-chat/src/agent_chat/example_workflow.py) is a small one
-that the tests use. The server itself has no workflows yet: each must be passed to `workflows.register` before it
-starts.
+of the steps before it. [`example_workflow.py`](../apps/agent-chat/tests/example_workflow.py) is a small one from
+the tests. The server itself has no workflows yet: each must be passed to `workflows.register` before it starts.
+
+An admin may start any workflow. A program may start only those that have its key's name in `allowed_api_keys`, which is
+in lower case and empty unless the workflow says otherwise.
 
 ```mermaid
 stateDiagram-v2
@@ -233,8 +232,8 @@ attempt.
 A run fails instead of going on when:
 
 - its workflow is gone, or has another version than the one that started the run
-- whoever it runs as could no longer start it: a person who is no longer an admin or allowed to sign in, or a removed
-  API key
+- whoever it runs as could no longer start it: a person who is no longer an admin or allowed to sign in, a removed
+  API key, or one that the workflow no longer names
 - the same step was cut short 3 times, as it may be what brings the server down
 
 ### Endpoints
@@ -243,7 +242,8 @@ A run fails instead of going on when:
 |---|---|---|
 | `GET /api/runs?kind=&status=` | signed-in people: their own runs; admins: everyone's | the newest 200, without parameters and steps |
 | `GET /api/runs/<id>` | the same | the run with its parameters and every attempt at its steps, else `404` |
-| `POST /api/workflows/<name>/runs` | admins, from the platform's own pages; programs with an API key | `202` with `runId` and `status`; `200` for a run that exists already; `400` for parameters that are too large |
+| `POST /api/workflows/<name>/runs` | admins, from the platform's own pages; programs whose API key the workflow names | `202` with `runId` and `status`; `200` for a run that exists already; `400` for parameters that are too large; `404` for a workflow that doesn't exist or that the program may not start |
+| `DELETE /api/runs/<id>` | admins, from the platform's own pages | `200` once the workflow run and its steps are deleted; `409` while it is queued or running; `404` for a chat turn's run, which is deleted with its conversation |
 
 ```
 POST /api/workflows/<name>/runs
@@ -273,7 +273,6 @@ erDiagram
   spans |o--o{ spans : "parent_id"
   turns |o--o| runs : "a chat turn's"
   runs ||--o{ steps : "has"
-  runs ||--o{ approvals : "has"
   conversations {
     text id PK
     text owner "email, or api:name"
@@ -313,18 +312,17 @@ erDiagram
     text kind "chat, workflow"
     text name
     text version
-    text trigger "chat, api, manual, schedule"
-    text runs_as_kind "person, api_key, service"
+    text trigger "chat, api, manual"
+    text runs_as_kind "person, api_key"
     text runs_as "email or name"
     text runs_as_subject "a person's id at the provider"
     text parameters "JSON"
     text idempotency_key "the caller's"
     text turn_id FK
-    text status "queued, running, waiting, succeeded, failed, cancelled"
+    text status "queued, running, succeeded, failed, cancelled"
     text error
     bigint input_tokens
     bigint output_tokens
-    double cost_usd
     bigint created_at
     bigint started_at
     bigint ended_at
@@ -343,17 +341,6 @@ erDiagram
     bigint started_at
     bigint ended_at
   }
-  approvals {
-    text id PK
-    text run_id FK
-    text step_name
-    text status
-    text request "JSON"
-    bigint requested_at
-    text decided_by
-    bigint decided_at
-    text note
-  }
   prompt_versions {
     integer id PK
     text key "agent and field"
@@ -364,9 +351,9 @@ erDiagram
   }
 ```
 
-Times are milliseconds since 1970 (UTC). Deleting a conversation deletes its turns, their spans and their runs. Nothing
-deletes workflow runs. `parent_id` is not a declared foreign key. `prompt_versions` has no link in the schema either: a
-trace names the versions in its attributes.
+Times are milliseconds since 1970 (UTC). Deleting a conversation deletes its turns, their spans and their runs. Deleting
+a workflow run deletes its steps. `parent_id` is not a declared foreign key. `prompt_versions` has no link in the schema
+either: a trace names the versions in its attributes.
 
 ## Limits of the current deployment
 
@@ -378,5 +365,5 @@ trace names the versions in its attributes.
   runs [go on](#after-a-restart).
 - **`DATA_DIR` must be persistent.** In the vibe environment only `/data` is.
 - **Nothing is cleaned up.** Conversations and traces stay until someone deletes the conversation, and workflow runs
-  stay for good.
+  until an admin deletes them.
 - **One image per repo.** The vibe environment deploys one, so the server's image also holds the pages.
