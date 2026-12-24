@@ -360,8 +360,8 @@ Workflow("partnerships-news", "1", steps, settings=(TUNING, EVENT_TYPES))
   without one, fails the run before any step: change the workflow's `version` along with a schema.
 - **A change is a pull request and a deploy**, as for the code next to it.
 
-The reader is one interface, `Reader`, with one implementation, `Files`. Reading from business-context-service would be
-a second one, chosen in `reader()`, and would change no use case.
+Only reading files is built. Reading from business-context-service would change how `load` reads, and would change no
+use case.
 
 **Why it is built this way.** These were the choices, and why each was taken:
 
@@ -369,7 +369,7 @@ a second one, chosen in `reader()`, and would change no use case.
 |---|---|---|---|
 | Who reads the file? | the platform, in `context` | the use case, at import | Checking at startup, the version and the copy on the run are then the same for every use case, and so is the one place to change when the values move |
 | Where do the values live for now? | in the use case's folder | a settings table and admin page in this server | A table here would be a second place where business rules are written, beside business-context-service, against writing context once. A file costs nothing to run |
-| When do they move, and where to? | into business-context-service, once a team that doesn't use git must change its values | staying in git | That service is where the teams already write their context. The move is a second `Reader`; its version is the service's version id. Read through the gateway's business-context connector if it can return a file exactly, so that the run's identity and the connector's reader lists apply |
+| When do they move, and where to? | into business-context-service, once a team that doesn't use git must change its values | staying in git | That service is where the teams already write their context. The move changes how `load` reads; its version is the service's version id. Read through the gateway's business-context connector if it can return a file exactly, so that the run's identity and the connector's reader lists apply |
 | What does a run keep? | the values, with their version | the version only | Retries and resumed runs must compute with what the run started with, and the service serves only its newest build. The record also says exactly what a run used |
 | Which file goes where? | the one who must approve a change decides | everything in one place | If an engineer must, because code, tests or a caller's contract change with it, the file stays in the use case's folder. If the business team alone decides, it belongs in business-context-service. The news event types stay in the folder: callers read their ids, and the code treats one specially |
 

@@ -4,6 +4,7 @@ registered, given to its steps, and copied onto each run with their version (con
 import asyncio
 import hashlib
 import sys
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -136,6 +137,27 @@ def test_a_run_without_a_copy_it_can_use_fails(seen: Seen, tmp_path: Path) -> No
         "The run's copy of knobs: limit: Input should be greater than or equal to 5",
     )
     assert len(seen.contexts) == 2  # no step ran after the restart
+
+
+def test_a_strict_date_reaches_a_run_and_a_resumed_run(seen: Seen, tmp_path: Path) -> None:
+    class Dated(Knobs):
+        since: date
+
+    file = tmp_path / "knobs.yaml"
+    file.write_text("limit: 1\nsince: 2026-01-01\n")
+    workflow = tuned(file, seen, Dated)
+    workflows.register(workflow)  # YAML gives a date; JSON, where the run keeps it, gives a string
+
+    run = carry_out()
+    assert run["status"] == "succeeded"
+    assert run["context"][0]["values"]["since"] == "2026-01-01"
+    assert [context.settings["knobs"].since for context in seen.contexts] == [date(2026, 1, 1)] * 2
+
+    seen.contexts.clear()
+    id = cut_short(seen)
+    run = restart(id)
+    assert run["status"] == "succeeded"
+    assert [context.settings["knobs"].since for context in seen.contexts] == [date(2026, 1, 1)] * 3
 
 
 @pytest.mark.parametrize(

@@ -5,14 +5,15 @@ checked against a schema when the server starts, have a version, and are copied 
 
 A use case declares each file with `Settings` on its workflow. The run layer loads them when the workflow is registered
 and gives a step the checked values (`context.settings[name]`). Only reading files is built. Reading from
-business-context-service, once a team that doesn't use git must change its values, would be a second `Reader` chosen in
-`reader()`, without a change to any use case.
+business-context-service, once a team that doesn't use git must change its values, would change how `load` reads,
+without a change to any use case.
 """
 
 import hashlib
+import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 import yaml
 from pydantic import TypeAdapter, ValidationError
@@ -31,12 +32,20 @@ class Settings:
     file: Path  # YAML (or JSON), in the use case's folder
     schema: Any  # what pydantic can check against: a model, a dataclass, `list[...]`. A step gets what it makes
 
-    def check(self, values: Any, where: str = "") -> Any:
-        """The values as the schema makes them. `where` says where they came from, for the error."""
+    def check(self, values: Any) -> Any:
+        """The values as the file gives them, as the schema makes them."""
         try:
             return TypeAdapter(self.schema).validate_python(values)
         except ValidationError as error:
-            raise SettingsError(f"{where or self.file}: {_problems(error)}") from None
+            raise SettingsError(f"{self.file}: {_problems(error)}") from None
+
+    def check_copy(self, values: Any, where: str) -> Any:
+        """Values as JSON holds them, as the schema makes them: a strict schema takes a date or a UUID from JSON only
+        in the form JSON gives it. `where` says where they came from, for the error."""
+        try:
+            return TypeAdapter(self.schema).validate_json(json.dumps(values))
+        except ValidationError as error:
+            raise SettingsError(f"{where}: {_problems(error)}") from None
 
     def as_json(self, checked: Any) -> Any:
         """Checked values as JSON holds them, to be stored on a run and checked again from there."""
@@ -46,7 +55,7 @@ class Settings:
 @dataclass(frozen=True)
 class Loaded:
     name: str
-    version: str  # the file's content hash; business-context-service's version id once read from there
+    version: str  # the file's content hash; where business-context-service's version id goes once read from there
     values: Any  # checked, and as JSON holds them
 
     def record(self) -> dict[str, Any]:
@@ -54,35 +63,26 @@ class Loaded:
         return {"name": self.name, "version": self.version, "values": self.values}
 
 
-class Reader(Protocol):
-    def read(self, settings: Settings) -> tuple[str, Any]:
-        """The version, and the values as they are there, not yet checked. SettingsError when they can't be read."""
-        ...
-
-
-class Files:
-    """Settings in a file beside the use case's code: a change is a pull request and a deploy."""
-
-    def read(self, settings: Settings) -> tuple[str, Any]:
-        try:
-            content = settings.file.read_bytes()
-        except OSError as error:
-            raise SettingsError(f"{settings.file}: {error.strerror or error}") from None
-        try:
-            values = yaml.safe_load(content)
-        except yaml.YAMLError as error:
-            raise SettingsError(f"{settings.file}: not YAML: {error}") from None
-        return f"sha256:{hashlib.sha256(content).hexdigest()}", values
-
-
-def reader() -> Reader:
-    return Files()
-
-
 def load(settings: Settings) -> Loaded:
-    """Read and checked: SettingsError says what is wrong, naming the file and the field."""
-    version, values = reader().read(settings)
-    return Loaded(settings.name, version, settings.as_json(settings.check(values)))
+    """Read and checked, as the file gives them and as a run's copy will hold them: SettingsError says what is wrong,
+    naming the file and the field."""
+    version, values = _read(settings)
+    stored = settings.as_json(settings.check(values))
+    settings.check_copy(stored, f"{settings.file}, as a run keeps it")
+    return Loaded(settings.name, version, stored)
+
+
+def _read(settings: Settings) -> tuple[str, Any]:
+    """The file's version and its values, not yet checked."""
+    try:
+        content = settings.file.read_bytes()
+    except OSError as error:
+        raise SettingsError(f"{settings.file}: {error.strerror or error}") from None
+    try:
+        values = yaml.safe_load(content)
+    except yaml.YAMLError as error:
+        raise SettingsError(f"{settings.file}: not YAML: {error}") from None
+    return f"sha256:{hashlib.sha256(content).hexdigest()}", values
 
 
 def _problems(error: ValidationError) -> str:

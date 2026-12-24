@@ -261,7 +261,7 @@ def _settings(workflow: Workflow, run: dict[str, Any]) -> dict[str, Any]:
         if source.name not in copies:
             raise _StepFailed(f"The run has no copy of the settings {source.name}: it started without them.")
         try:
-            checked[source.name] = source.check(copies[source.name]["values"], f"The run's copy of {source.name}")
+            checked[source.name] = source.check_copy(copies[source.name]["values"], f"The run's copy of {source.name}")
         except SettingsError as error:
             raise _StepFailed(str(error)) from None
     return checked
