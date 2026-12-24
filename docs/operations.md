@@ -115,8 +115,8 @@ Everything was tested against stand-ins only. Go through this in a test environm
 - [ ] A tool that the service account isn't offered fails the step at once, without another attempt, with a message
   that says so.
 - [ ] A connector that writes refuses a second call to the same tool with the same `idempotencyKey` in the request's
-  `_meta`, and accepts calls with other keys. A step that writes more than once makes each write inside
-  `context.once`, which gives each item its own key.
+  `_meta`, and accepts calls with other keys: see "Written once" under
+  [the workflow runner](architecture.md#the-workflow-runner).
 - [ ] `GET /api/runs/<id>?trace=true`, as an admin, shows the call, and its span's id is the usage log's `request_id`.
 
 **Other systems, if used**
@@ -185,9 +185,7 @@ python -m sqlite3 /data/agent-chat.sqlite "
   WHERE s.id = '<request_id>'"
 ```
 
-Tool lists and tool calls also carry W3C trace context: `traceparent` in the MCP request's `_meta`. A workflow step's
-tool call also has `idempotencyKey` there, the same in every attempt and after a restart: inside `context.once` the
-item's, else the step's. Its trace id is the
+Tool lists and tool calls also carry W3C trace context: `traceparent` in the MCP request's `_meta`. Its trace id is the
 turn's id without dashes, or the run's for a workflow's step, and its parent id is the first 16 hex digits of the span's
 id. The span's attributes have both values, as `requestId` and `traceparent`.
 
@@ -198,7 +196,8 @@ sends.
 
 There is no page for runs yet. An admin can open `/api/runs` in the browser, with `?kind=workflow&status=failed` for
 example, and `/api/runs/<id>` for one run with its steps. `/api/runs/<id>?trace=true` adds, to each attempt at a step,
-the model and gateway tool calls it made, with what was sent and what came back. A program is refused the trace (`403`). Or on the server:
+the model and gateway tool calls it made, with what was sent and what came back. A program is refused the trace (`403`).
+Or on the server:
 
 ```bash
 python -m sqlite3 /data/agent-chat.sqlite "

@@ -5,9 +5,9 @@ it, and returns something JSON can hold. What a step returned is stored before t
 restart cut short goes on from its first unfinished step. The model and gateway tool calls that a step makes through the
 platform are recorded with the attempt that made them.
 
-That step then runs again, and so does one that is retried: a step with an effect elsewhere (an email, a CRM record) should
-send its idempotency key along, or look for the effect first. A step that does many things of one kind can have each
-stored as it is done, so that only what is left is done again (StepContext.once).
+That step then runs again, and so does one that is retried: a step with an effect elsewhere (an email, a CRM record)
+relies on the idempotency key that StepContext.call_tool sends, or looks for the effect first. A step that does
+many things of one kind can have each stored as it is done, so that only what is left is done again (StepContext.once).
 
 A workflow can declare settings: files in its use case's folder, checked when it is registered and copied onto every run
 with their version. Its steps get that copy, in every attempt and after a restart (context/workflow_settings.py).

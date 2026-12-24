@@ -147,13 +147,14 @@ a structured result with an output schema, tools that take a batch, and writes t
 - **A step calls a gateway tool with `await context.call_tool(name, arguments)`**, and gets the tool's structured
   result where it gives one, else its text. The gateway is shown the credential of what the run runs as: the
   workflow's service identity's key, or without one the gateway key of the program that started it (`API_GATEWAY_KEYS`).
-  A run without a credential fails the step at once and says so, which includes every run that runs as a person, and so does a tool that identity isn't granted. Each
-  call carries an idempotency key as `idempotencyKey` in the request's `_meta`: inside `context.once` the item's, else
-  the step's. A connector that writes refuses a second call to the same tool with the same key, so a step that writes more than once makes each write inside `context.once`. What the errors are, and what a call costs at the
-  gateway, is under [the workflow runner](../docs/architecture.md#the-workflow-runner).
+  A run without a credential fails the step at once and says so, which includes every run that runs as a person, and so
+  does a tool that identity isn't granted. A step
+  that writes more than once makes each write inside `context.once`, so that each has an idempotency key of its own.
+  How a connector uses the key, what the errors are, and what a call costs at the gateway, is under
+  [the workflow runner](../docs/architecture.md#the-workflow-runner).
 - **Both kinds of call are recorded** with the attempt that made them, with what was sent and what came back:
-  `GET /api/runs/<id>?trace=true`, for admins and the person who started the run, not for programs. So a secret or personal data that a step puts into a prompt or a tool's arguments is
-  stored until the run is deleted.
+  `GET /api/runs/<id>?trace=true`, for admins and the person who started the run, not for programs. So a
+  secret or personal data that a step puts into a prompt or a tool's arguments is stored until the run is deleted.
 - **A step that does many things of one kind keeps each with `context.once`**, so that another attempt, also after a
   restart, does only what is left: see [after a restart](../docs/architecture.md#after-a-restart).
 - **Values that decide what a run delivers are settings files** in the folder, declared on the workflow with

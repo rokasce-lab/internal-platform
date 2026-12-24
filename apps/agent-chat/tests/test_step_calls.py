@@ -9,9 +9,9 @@ from typing import Any
 import httpx
 import openai
 import pytest
+from conftest import sign_in
 from fastapi import Response
 from standins import ERRAND, World
-from conftest import sign_in
 from test_chat import KEY, wait_for
 from test_runs import ROOT, _until, attempts, carry_out, over, restart
 
