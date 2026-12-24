@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 import pytest
+import yaml
 from conftest import sign_in
 from fastapi import Response
 from standins import World
@@ -394,7 +395,7 @@ def test_a_run_records_the_settings_it_was_given(news: ModuleType, found: dict) 
     assert [(source["name"], source["version"]) for source in run["context"]] == list(versions.items())
     tuning, event_types = (source["values"] for source in run["context"])
     assert tuning == {"keep_score": 60, "articles_per_company": 5, "days_back": 7}
-    assert {entry["id"]: entry["description"] for entry in event_types} == news_event_types()
+    assert event_types == yaml.safe_load((folder / "event_types.yaml").read_text())
 
 
 def test_a_reply_that_cannot_be_read_gets_one_more_try(world: World, found: dict) -> None:
