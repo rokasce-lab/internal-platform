@@ -23,6 +23,19 @@ def run_query(sql: str) -> str:
     return "revenue: 42"
 
 
+README = "# Finance\n" + "About this product.\n" * 20 + "Revenue is in the table billings.\n"
+
+
+@gateway.tool(name="bq-finance_bash")
+def bash(command: str) -> str:
+    """Reads the business context files; long output is cut."""
+    if command == "cat README.md":
+        return README[:200] + "\n[output cut: read on with tail -c +201 README.md]"
+    if command == "tail -c +201 README.md":
+        return README[200:]
+    raise ToolError(f"not in this stand-in: {command}")
+
+
 @gateway.tool(name="bq-nordsec-base_run_query")
 def other_query(sql: str) -> str:
     """Runs SQL elsewhere."""

@@ -1,7 +1,9 @@
+from dataclasses import replace
+
 import httpx
 import pytest
 from conftest import sign_in
-from standins import World
+from standins import World, call
 from test_chat import KEY, ask
 
 from agent_chat import db, prompts
@@ -83,6 +85,51 @@ def test_a_turn_uses_the_saved_prompts_and_its_trace_says_which(root: httpx.Clie
         "default",
     )
     assert spans["finance"]["attrs"]["promptVersion"] == 3
+
+
+def test_the_default_prompts_read_the_context_as_files(ana: httpx.Client, world: World) -> None:
+    for agent in ("finance", "nordsec_base"):
+        text = prompts.EDITABLE[f"{agent}.instructions"].defaultText
+        for wanted in ("bash tool", "`cat README.md`", "cut off", "never round", "the SQL you ran"):
+            assert wanted in text
+    for prompt in prompts.EDITABLE.values():
+        for removed in ("list_domains", "get_domain_context", "search_context", "load_sql_example"):
+            assert removed not in prompt.defaultText
+
+    # An agent that does as the prompt says finds the tool and the end of the file.
+    steps = iter(
+        [
+            [call("finance", task="Revenue?")],
+            [call("bq-finance_bash", command="cat README.md")],
+            [call("bq-finance_bash", command="tail -c +201 README.md")],
+            [call("bq-finance_run_query", sql="SELECT 1 FROM billings")],
+            "42, from SELECT 1 FROM billings",
+            "42",
+        ]
+    )
+    world.model = lambda messages: next(steps)
+    ask(ana, "Revenue?")
+    finance = world.model_requests[4]["messages"]
+    assert finance[0]["content"] == prompts.EDITABLE["finance.instructions"].defaultText
+    first, rest, rows = (message["content"] for message in finance if message["role"] == "tool")
+    assert "output cut" in first and "billings" not in first
+    assert "Revenue is in the table billings." in rest
+    assert rows == "revenue: 42"
+
+
+def test_a_new_default_leaves_edited_prompts_alone(root: httpx.Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    edited, untouched = "finance.instructions", "nordsec_base.instructions"
+    root.post(f"/api/prompts/{edited}", json={"text": "You count money."})
+    for key in (edited, untouched):  # the next release has other defaults
+        monkeypatch.setitem(prompts.EDITABLE, key, replace(prompts.EDITABLE[key], defaultText="The new default."))
+
+    now = listed(root)
+    assert (now[edited]["text"], now[edited]["version"]) == ("You count money.", 1)
+    assert now[edited]["defaultText"] == "The new default."  # the page offers it
+    assert (now[untouched]["text"], now[untouched]["version"]) == ("The new default.", "default")
+
+    root.post(f"/api/prompts/{edited}", json={})
+    assert listed(root)[edited]["text"] == "The new default."
 
 
 def test_the_tool_api_asks_for_no_charts(root: httpx.Client, world: World) -> None:

@@ -83,7 +83,8 @@ def test_a_question_goes_through_an_agent_and_the_gateway(ana: httpx.Client, wor
 
     # Only the agent's own tools are offered to it, and only its key goes to the gateway.
     offered = [[tool["function"]["name"] for tool in request["tools"]] for request in world.model_requests]
-    assert offered == [["finance", "nordsec_base"], *[["bq-finance_run_query"]] * 2, ["finance", "nordsec_base"]]
+    finance = ["bq-finance_run_query", "bq-finance_bash"]
+    assert offered == [["finance", "nordsec_base"], finance, finance, ["finance", "nordsec_base"]]
     assert world.model_requests[0]["headers"]["authorization"] == "Bearer model-key"
 
     trace = ana.get("/api/conversations/c1/trace").json()
