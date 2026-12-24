@@ -5,12 +5,13 @@ from collections.abc import Callable
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 from fastapi import Response
 from standins import World, call
 
 from agent_chat import db, runs
-from agent_chat.agents import answer_text
+from agent_chat.agents import _say_status, answer_text
 from agent_chat.messages import for_model
 from agent_chat.tracer import Tracer, error_text
 
@@ -339,6 +340,16 @@ def test_a_gateway_refusal_says_its_status(ana: httpx.Client, world: World, stat
     assert "mcpk_finance" not in json.dumps(ana.get("/api/conversations/c1/trace").json())
 
 
+def test_a_refusal_of_a_request_without_a_credential_says_its_status() -> None:
+    async def scenario() -> None:
+        refusal = httpx2.MockTransport(lambda request: httpx2.Response(401, text="sign in first"))
+        async with httpx2.AsyncClient(transport=refusal, event_hooks={"response": [_say_status]}) as client:
+            await client.get("http://gateway.test/mcp")
+
+    with pytest.raises(RuntimeError, match="^MCP gateway: HTTP 401: sign in first$"):
+        asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     "last",
     [
@@ -519,19 +530,17 @@ def test_each_api_key_uses_its_own_gateway_key(visitor: httpx.Client, world: Wor
 
 
 @pytest.mark.parametrize("gateway_keys", ["", "evals:", "other:mcpk_other"])
-@pytest.mark.parametrize("agent", ["finance", "nordsec_base", "apps_data"])
+@pytest.mark.parametrize("agent", ["finance", "nordsec_base"])
 def test_an_api_key_without_a_gateway_key_has_no_data(
     visitor: httpx.Client, world: World, monkeypatch: Any, gateway_keys: str, agent: str
 ) -> None:
     monkeypatch.setenv("API_GATEWAY_KEYS", gateway_keys)
-    monkeypatch.setenv("NEXOS_APPS_AGENT_ID", "agent-1")
-    monkeypatch.setenv("NEXOS_AGENT_API_KEY", "agent-key")
     world.model = lambda messages: [call(agent, task="Numbers?")]
     answer = visitor.post("/api/agent", json={"message": "Numbers?"}, headers=KEY)
     assert (answer.status_code, answer.json()["status"]) == (200, "error")
     assert 'The API key "evals" has no data access configured' in answer.json()["error"]
     assert world.gateway_requests == []
-    assert len(world.model_requests) == 1  # neither the nexos agent nor the orchestrator again
+    assert len(world.model_requests) == 1  # the orchestrator is not asked again
     [turn] = db.list_turns(answer.json()["conversationId"])
     assert {span["status"] for span in turn["spans"] if span["kind"] != "model"} == {"error"}
 
@@ -550,6 +559,38 @@ def test_the_nexos_hosted_agent(ana: httpx.Client, world: World, monkeypatch: An
     assert asked["headers"]["x-api-key"] == "agent-key"
     assert "authorization" not in asked["headers"]
     assert world.model_requests[-1]["messages"][-1]["content"] == "7 installs"
+
+
+def test_the_nexos_hosted_agent_is_not_for_programs(visitor: httpx.Client, world: World, monkeypatch: Any) -> None:
+    monkeypatch.setenv("NEXOS_APPS_AGENT_ID", "agent-1")
+    monkeypatch.setenv("NEXOS_AGENT_API_KEY", "agent-key")
+    world.model = lambda messages: "Done." if messages[-1]["role"] == "tool" else [call("apps_data", task="Installs?")]
+    answer = visitor.post("/api/agent", json={"message": "Installs?"}, headers=KEY).json()
+
+    assert answer["status"] == "done"
+    assert {request["model"] for request in world.model_requests} == {"a-model"}
+    first, last = world.model_requests
+    assert [tool["function"]["name"] for tool in first["tools"]] == ["finance", "nordsec_base"]
+    assert "apps_data" not in first["messages"][0]["content"]
+    assert "There is no tool apps_data" in last["messages"][-1]["content"]
+
+
+@pytest.mark.parametrize("asker", ["person", "program"])
+def test_an_agent_without_gateway_tools_is_not_run(
+    ana: httpx.Client, world: World, monkeypatch: Any, asker: str
+) -> None:
+    monkeypatch.setenv("MCP_TOOL_PREFIX_FINANCE", "not-granted_")
+    both_agents(world)
+    if asker == "person":
+        assert ask(ana, "Everything?")[-1]["type"] == "finish"
+    else:
+        answer = ana.post("/api/agent", json={"message": "Everything?"}, headers=KEY).json()
+        assert answer["status"] == "done"
+
+    assert not any("finance domain agent" in request["messages"][0]["content"] for request in world.model_requests)
+    finance, base = [m["content"] for m in world.model_requests[-1]["messages"] if m["role"] == "tool"]
+    assert "no access to the Finance agent" in finance
+    assert base == "Done. "
 
 
 def test_deleting_a_conversation_ends_its_turn(ana: httpx.Client, world: World) -> None:

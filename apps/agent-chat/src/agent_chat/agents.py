@@ -61,9 +61,10 @@ async def _say_status(response: httpx2.Response) -> None:
     if response.status_code in (401, 403) or response.status_code >= 500:
         await response.aread()
         # The error goes to the trace and the model, and an error page may repeat the credential.
-        credential = response.request.headers["Authorization"].removeprefix("Bearer ")
-        said = response.text.replace(credential, "[credential]")[:500]
-        raise RuntimeError(f"MCP gateway: HTTP {response.status_code}: {said}")
+        said = response.text
+        if credential := response.request.headers.get("Authorization", "").removeprefix("Bearer "):
+            said = said.replace(credential, "[credential]")
+        raise RuntimeError(f"MCP gateway: HTTP {response.status_code}: {said[:500]}")
 
 
 type Asker = auth.User | auth.ApiCaller
@@ -72,16 +73,12 @@ type Asker = auth.User | auth.ApiCaller
 def _gateway_key(asker: Asker, agent: DomainAgent) -> str:
     """What the agent shows the MCP gateway, by who is asking: a program its own service account, never the agent's."""
     if isinstance(asker, auth.ApiCaller):
-        return _api_gateway_key(asker)
+        if key := settings.pairs("API_GATEWAY_KEYS").get(asker.name):
+            return key
+        raise NoDataAccess(f'The API key "{asker.name}" has no data access configured (API_GATEWAY_KEYS).')
     if key := settings.optional(agent.key_variable):
         return key
     raise RuntimeError(f"No MCP gateway service account is configured for the {agent.label}.")
-
-
-def _api_gateway_key(caller: auth.ApiCaller) -> str:
-    if key := settings.pairs("API_GATEWAY_KEYS").get(caller.name):
-        return key
-    raise NoDataAccess(f'The API key "{caller.name}" has no data access configured (API_GATEWAY_KEYS).')
 
 
 REQUEST_ID = "X-Request-Id"
@@ -173,6 +170,10 @@ def _domain_tool(agent: DomainAgent, version: prompts.Version, asker: Asker, tra
         with tracer.span("agent", agent.id, tool_span.id, {"task": task}, promptVersion=version) as span:
             async with _gateway(agent, asker, tracer, span) as tools:
                 span.attrs["gatewayTools"] = [tool.name for tool in tools]
+                if not tools:
+                    raise RuntimeError(
+                        f"Whoever asked has no access to the {agent.label}: the MCP gateway offers none of its tools."
+                    )
                 history = [{"role": "user", "content": task}]
                 result = await run_agent(tracer, span.id, agent.instructions, history, tools, DOMAIN_MAX_STEPS, emit)
             span.output = result.text
@@ -182,15 +183,11 @@ def _domain_tool(agent: DomainAgent, version: prompts.Version, asker: Asker, tra
     return Tool(agent.id, agent.description, TASK, run, answer_text)
 
 
-def _external_tool(agent: ExternalAgent, asker: Asker, tracer: Tracer) -> Tool:
+def _external_tool(agent: ExternalAgent, tracer: Tracer) -> Tool:
     async def run(arguments: dict[str, Any], tool_span: Span, _progress: Callable[[Any], None]) -> dict[str, Any]:
         task, started = _task(arguments), time.monotonic()
         input = {"agentId": agent.agent_id, "task": task}
         with tracer.span("external", agent.id, tool_span.id, input, user=tracer.owner) as span:
-            if isinstance(asker, auth.ApiCaller):
-                # Only a check: this agent reaches the gateway under its own identity, which a caller with no data access
-                # must not borrow either.
-                _api_gateway_key(asker)
             request = {"model": agent.agent_id, "messages": [{"role": "user", "content": task}]}
             response = await _call_external(agent, request)
             span.output = {"request": request, "response": response}
@@ -254,9 +251,9 @@ async def run_turn(
             edited = replace(agent, description=description.text, instructions=instructions.text)
             tools.append(_domain_tool(edited, instructions.version, asker, tracer))
         for agent in EXTERNAL_AGENTS:
-            if agent.agent_id:
+            if agent.agent_id and isinstance(asker, auth.User):
                 edited = replace(agent, description=current[f"{agent.id}.description"].text)
-                tools.append(_external_tool(edited, asker, tracer))
+                tools.append(_external_tool(edited, tracer))
 
         roster = "\n".join(f"- {tool.name}: {tool.description}" for tool in tools)
         instructions = prompts.with_agents(current["orchestrator.instructions"].text, roster)
