@@ -114,13 +114,9 @@ Everything was tested against stand-ins only. Go through this in a test environm
 - [ ] The gateway accepts a session per tool call, and the calls of a whole run stay under its limit per key.
 - [ ] A tool that the service account isn't offered fails the step at once, without another attempt, with a message
   that says so.
-- [ ] A connector that writes keeps each `idempotencyKey` (in the request's `_meta`), for each tool, in one of three
-  states: (1) no call with it has written: a call is a fresh try; (2) a call with it is still under way: a second
-  call doesn't start another write, it waits for the first call's outcome or fails so that it can be tried again
-  later; (3) a call with it has written: the connector doesn't write again and answers with the first call's result.
-  A call that failed without writing returns the key to state 1. State 2 matters as a step's time limit can be
-  shorter than the gateway's wait for a backend. See "Written once" under
-  [the workflow runner](architecture.md#the-workflow-runner).
+- [ ] A connector that writes keeps the `idempotencyKey` contract: see "Written once" under
+  [the workflow runner](architecture.md#the-workflow-runner). A second call to the same tool with the key of a write
+  that is done gets the first call's result, and nothing is written again.
 - [ ] A write that failed can be retried with its key: the next call with it writes.
 - [ ] A call that comes while a call with the same key is still writing doesn't write a second time.
 - [ ] `GET /api/runs/<id>?trace=true`, as an admin, shows the call, and its span's id is the usage log's `request_id`.

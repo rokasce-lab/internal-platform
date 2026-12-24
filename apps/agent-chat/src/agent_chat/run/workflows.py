@@ -81,12 +81,8 @@ class StepContext:
         so does a gateway that can't be reached. GiveUp when what the run runs as has no credential for the gateway
         (nobody else's is used instead), and when that identity is not granted the tool: another attempt can't change
         either. Each call is sent an idempotency key as `idempotencyKey` in the request's `_meta`: inside `once`, the
-        item's; else the step's. A connector that writes keeps each key, for each tool, in one of three states: (1) no
-        call with it has written: a call is a fresh try; (2) a call with it is still under way: a second call doesn't
-        start another write, it waits for the first call's outcome or fails so that it can be tried again later; (3) a
-        call with it has written: the connector doesn't write again and answers with the first call's result. A call
-        that failed without writing returns the key to state 1. State 2 matters as a step's time limit can be shorter
-        than the gateway's wait for a backend. A step that writes more than once makes each write inside `once`."""
+        item's; else the step's. So a step that writes more than once makes each write inside `once`. What a connector
+        does with the key is in docs/architecture.md, "Written once" under the workflow runner."""
         try:
             return await mcp.call_tool(self.runs_as, name, arguments or {}, _item_key.get() or self.idempotency_key)
         except (NoDataAccess, mcp.NotGranted) as error:
