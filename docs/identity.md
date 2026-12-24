@@ -128,6 +128,20 @@ their own conversation.
 Conversations are tied to the email, not to the provider's `sub`. Someone whose email changes loses sight of their old
 conversations, and someone given a former colleague's address would see that colleague's.
 
+## Runs
+
+Every chat turn and workflow run is recorded with who it ran as: a person (email and `sub`), or a program (its key's
+name).
+
+| | The person it ran as | An admin | A program | Anyone else |
+|---|---|---|---|---|
+| Read a run | yes | yes | no (`401`) | no (`404`) |
+| Start a workflow | only if an admin | yes | yes | no (`404`) |
+
+A workflow runs as whoever started it, and its steps are told who that is. Like conversations, runs go by email. When a
+restart interrupts a workflow run, it is resumed only if whoever it runs as could still start it. So taking an API key
+out of `API_KEYS` and restarting also ends that program's workflow runs.
+
 ## Gateway credentials
 
 Each agent run opens its own connection to the gateway with one kind of credential, chosen by who is asking. The agent
@@ -239,7 +253,8 @@ still answered.
 |---|---|
 | ask questions, as its own service account | act for a person: there is no field for one |
 | continue its own conversations | read or continue anyone else's |
-| poll its own runs | stop a run, list or delete conversations |
+| poll its own questions | stop a run, list or delete conversations |
+| start a workflow, as itself | read the records of runs, its own included |
 | | use the apps data agent, which can't carry the program's identity |
 | | read traces, edit prompts or reach business context |
 

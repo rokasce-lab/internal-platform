@@ -55,7 +55,7 @@ async def chat(body: Question, user: auth.SignedIn) -> StreamingResponse:
         db.create_conversation(body.id, user.email, question)
     messages = [*(conversation or {"messages": []})["messages"], user_message(question, body.message.id)]
     db.save_messages(body.id, messages)
-    run = runs.ChatRun(Tracer(body.id, user.email, "ui", question))
+    run = runs.ChatRun(Tracer(body.id, user.email, "ui", question, user.subject))
 
     async def turn() -> None:
         answer = Answer()

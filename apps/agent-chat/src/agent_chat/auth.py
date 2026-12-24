@@ -95,7 +95,11 @@ def current_user(request: Request) -> User | None:
     if not session or not oidc.allowed(session["email"]):
         return None
     email = session["email"]
-    return User(email, email in {admin.lower() for admin in settings.names("ADMIN_EMAILS")}, session["sub"])
+    return User(email, is_admin(email), session["sub"])
+
+
+def is_admin(email: str) -> bool:
+    return email in {admin.lower() for admin in settings.names("ADMIN_EMAILS")}
 
 
 async def _signed_in(request: Request) -> User:

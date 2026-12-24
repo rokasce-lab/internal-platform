@@ -5,7 +5,7 @@ chunks go into a ChatRun; any number of requests can watch it, each getting a fu
 request is cut, the browser reconnects (GET /api/chat/{id}/stream) and the turn carries on regardless.
 
 The registry is in memory: this works because the app runs as one pod. A restart loses running turns (db.py marks their
-traces as failed on startup).
+traces as failed on startup). Workflow runs (workflows.py) are background tasks too, but go on after a restart.
 """
 
 import asyncio

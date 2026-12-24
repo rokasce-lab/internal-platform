@@ -15,7 +15,20 @@ from pydantic import BaseModel
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from . import auth, business_context, chat, db, inventory, manifests, oidc, prompts, runs, settings
+from . import (
+    auth,
+    business_context,
+    chat,
+    db,
+    inventory,
+    manifests,
+    oidc,
+    prompts,
+    run_api,
+    runs,
+    settings,
+    workflows,
+)
 
 log = logging.getLogger("uvicorn.error")
 
@@ -56,6 +69,7 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
     manifests.agents()  # a problem in an agent's file stops the server here
     if not settings.sign_in_emails() and not settings.sign_in_domain():
         log.warning("Nobody can sign in: neither OIDC_ALLOWED_EMAILS nor OIDC_ALLOWED_DOMAIN is set")
+    workflows.resume_unfinished(run_api.may_still_run)
     yield
     await runs.close()
 
@@ -63,6 +77,7 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
 app = FastAPI(title="agent-chat", lifespan=lifespan, openapi_url=None, redirect_slashes=False)
 app.add_middleware(Headers)
 app.include_router(chat.router)
+app.include_router(run_api.router)
 app.include_router(business_context.router)
 
 own_pages_only = Depends(auth.own_pages_only)

@@ -1,5 +1,5 @@
-"""SQLite under DATA_DIR (/data in the vibe app environment, the only persistent path): conversations, turns, spans
-and prompt versions.
+"""SQLite under DATA_DIR (/data in the vibe app environment, the only persistent path): conversations, turns, spans,
+prompt versions, and the runs of chat turns and workflows.
 
 Called from the event loop only, so one connection is enough. Rows come back as the pages read them (camelCase).
 """
@@ -7,9 +7,12 @@ Called from the event loop only, so one connection is enough. Rows come back as 
 import json
 import sqlite3
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from . import settings
 from .messages import clean
@@ -65,6 +68,61 @@ CREATE TABLE IF NOT EXISTS prompt_versions (
 CREATE INDEX IF NOT EXISTS prompt_versions_key ON prompt_versions(key, id);
 """
 
+# In SQL that Postgres takes as well, for a later move: BIGINT for times (its INTEGER is too small), no rowid.
+RUNS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  version TEXT,
+  trigger TEXT NOT NULL,
+  runs_as_kind TEXT NOT NULL,
+  runs_as TEXT NOT NULL,
+  runs_as_subject TEXT,
+  parameters TEXT NOT NULL DEFAULT '{}',
+  idempotency_key TEXT,
+  turn_id TEXT UNIQUE REFERENCES turns(id) ON DELETE CASCADE,
+  status TEXT NOT NULL,
+  error TEXT,
+  input_tokens BIGINT NOT NULL DEFAULT 0,
+  output_tokens BIGINT NOT NULL DEFAULT 0,
+  cost_usd DOUBLE PRECISION,
+  created_at BIGINT NOT NULL,
+  started_at BIGINT,
+  ended_at BIGINT,
+  UNIQUE (name, runs_as_kind, runs_as, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS runs_created ON runs(created_at);
+CREATE INDEX IF NOT EXISTS runs_runs_as ON runs(runs_as, created_at);
+CREATE TABLE IF NOT EXISTS steps (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  attempt INTEGER NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  status TEXT NOT NULL,
+  input TEXT,
+  output TEXT,
+  error TEXT,
+  started_at BIGINT NOT NULL,
+  ended_at BIGINT,
+  UNIQUE (run_id, position, attempt)
+);
+CREATE TABLE IF NOT EXISTS approvals (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  step_name TEXT NOT NULL,
+  status TEXT NOT NULL,
+  request TEXT,
+  requested_at BIGINT NOT NULL,
+  decided_by TEXT,
+  decided_at BIGINT,
+  note TEXT
+);
+CREATE INDEX IF NOT EXISTS approvals_run ON approvals(run_id);
+"""
+
 RESTARTED = "the server restarted during this turn"
 
 
@@ -77,17 +135,34 @@ def _open(data_dir: str) -> sqlite3.Connection:
     Path(data_dir).mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(Path(data_dir) / "agent-chat.sqlite", autocommit=True, check_same_thread=False)
     db.row_factory = sqlite3.Row
-    db.executescript(SCHEMA)
+    db.executescript(SCHEMA + RUNS_SCHEMA)
     # Turns run in memory (runs.py): any still "running" now died with the last process.
     for table in ("turns", "spans"):
         ended = f"UPDATE {table} SET status = 'error', error = ?, ended_at = ? WHERE status = 'running'"
         db.execute(ended, (RESTARTED, now()))
+    ended = "UPDATE runs SET status = 'failed', error = ?, ended_at = ? WHERE kind = 'chat' AND status = 'running'"
+    db.execute(ended, (RESTARTED, now()))
+    # Workflow runs stay "running": workflows.py resumes them. Only the attempt that was under way is over.
+    ended = "UPDATE steps SET status = 'interrupted', error = ?, ended_at = ? WHERE status = 'running'"
+    db.execute(ended, ("the server restarted during this step", now()))
     return db
 
 
 def _run(sql: str, *values: Any) -> list[dict[str, Any]]:
     rows = _open(settings.optional("DATA_DIR", "./data")).execute(sql, clean(list(values)))
     return [dict(row) for row in rows]
+
+
+@contextmanager
+def _together() -> Generator[None]:
+    """What is written inside is stored as a whole or not at all. Nothing may be awaited inside."""
+    _run("BEGIN")
+    try:
+        yield
+    except BaseException:
+        _run("ROLLBACK")
+        raise
+    _run("COMMIT")
 
 
 def _json(value: Any) -> str | None:
@@ -135,19 +210,35 @@ def delete_conversation(id: str) -> None:
     _run("DELETE FROM conversations WHERE id = ?", id)
 
 
-def insert_turn(id: str, conversation_id: str, owner: str, source: str, question: str) -> None:
-    _run(
-        """INSERT INTO turns (id, conversation_id, owner, source, question, status, started_at)
-           VALUES (?, ?, ?, ?, ?, 'running', ?)""",
-        *(id, conversation_id, owner, source, question, now()),
-    )
+def insert_turn(
+    id: str, conversation_id: str, owner: str, source: str, question: str, subject: str | None = None
+) -> None:
+    """With its run, which has the same id and is deleted with it."""
+    at = now()
+    program = source == "api"
+    with _together():
+        _run(
+            """INSERT INTO turns (id, conversation_id, owner, source, question, status, started_at)
+               VALUES (?, ?, ?, ?, ?, 'running', ?)""",
+            *(id, conversation_id, owner, source, question, at),
+        )
+        _run(
+            """INSERT INTO runs (id, kind, name, trigger, runs_as_kind, runs_as, runs_as_subject, turn_id, status,
+                 created_at, started_at)
+               VALUES (?, 'chat', 'orchestrator', ?, ?, ?, ?, ?, 'running', ?, ?)""",
+            *(id, "api" if program else "chat", "api_key" if program else "person"),
+            *(owner.removeprefix("api:") if program else owner, subject, id, at, at),
+        )
 
 
-def finish_turn(id: str, answer: str | None, error: str | None) -> None:
-    _run(
-        "UPDATE turns SET answer = ?, error = ?, status = ?, ended_at = ? WHERE id = ?",
-        *(answer, error, "error" if error else "ok", now(), id),
-    )
+def finish_turn(id: str, answer: str | None, error: str | None, stopped: bool = False) -> None:
+    """Stopped: by the user, which is no failure of its run."""
+    with _together():
+        _run(
+            "UPDATE turns SET answer = ?, error = ?, status = ?, ended_at = ? WHERE id = ?",
+            *(answer, error, "error" if error else "ok", now(), id),
+        )
+        finish_run(id, "cancelled" if stopped else "failed" if error else "succeeded", error)
 
 
 def get_turn(id: str) -> dict[str, Any] | None:
@@ -216,4 +307,116 @@ def list_prompt_versions(key: str) -> list[dict[str, Any]]:
         """SELECT id, text, note, created_by AS createdBy, created_at AS createdAt
            FROM prompt_versions WHERE key = ? ORDER BY id DESC""",
         key,
+    )
+
+
+# Runs: one row per chat turn and per workflow run; steps are those of workflow runs, one row per attempt.
+
+_RUN = """runs.id, runs.kind, runs.name, runs.version, runs.trigger, runs.runs_as_kind AS "runsAsKind",
+  runs.runs_as AS "runsAs", runs.runs_as_subject AS "runsAsSubject", runs.status, runs.error,
+  runs.input_tokens AS "inputTokens", runs.output_tokens AS "outputTokens", runs.cost_usd AS "costUsd",
+  runs.created_at AS "createdAt", runs.started_at AS "startedAt", runs.ended_at AS "endedAt",
+  turns.conversation_id AS "conversationId", runs.turn_id AS "turnId"
+"""
+
+
+def create_workflow_run(
+    name: str,
+    version: str,
+    trigger: str,
+    runs_as: tuple[str, str, str | None],
+    parameters: str,
+    idempotency_key: str | None,
+) -> tuple[str, bool]:
+    """The run's id, and whether it is new: the same caller's idempotency key gives the run it was first used for."""
+    kind, who, subject = runs_as
+    added = _run(
+        """INSERT INTO runs (id, kind, name, version, trigger, runs_as_kind, runs_as, runs_as_subject, parameters,
+             idempotency_key, status, created_at)
+           VALUES (?, 'workflow', ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
+           ON CONFLICT (name, runs_as_kind, runs_as, idempotency_key) DO NOTHING RETURNING id""",
+        *(str(uuid4()), name, version, trigger, kind, who, subject, parameters, idempotency_key, now()),
+    )
+    if added:
+        return added[0]["id"], True
+    [found] = _run(
+        "SELECT id FROM runs WHERE name = ? AND runs_as_kind = ? AND runs_as = ? AND idempotency_key = ?",
+        *(name, kind, who, idempotency_key),
+    )
+    return found["id"], False
+
+
+def start_run(id: str) -> None:
+    """Also for a resumed run, which keeps the time it first started."""
+    _run("UPDATE runs SET status = 'running', started_at = COALESCE(started_at, ?) WHERE id = ?", now(), id)
+
+
+def finish_run(id: str, status: str, error: str | None) -> None:
+    _run("UPDATE runs SET status = ?, error = ?, ended_at = ? WHERE id = ?", status, error, now(), id)
+
+
+def add_usage(run_id: str, input_tokens: int, output_tokens: int, cost_usd: float | None = None) -> None:
+    """The cost stays empty until someone knows one."""
+    _run(
+        "UPDATE runs SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ? WHERE id = ?",
+        *(input_tokens, output_tokens, run_id),
+    )
+    if cost_usd is not None:
+        _run("UPDATE runs SET cost_usd = COALESCE(cost_usd, 0) + ? WHERE id = ?", cost_usd, run_id)
+
+
+def list_runs(kind: str | None = None, status: str | None = None, person: str | None = None) -> list[dict[str, Any]]:
+    """The newest first, without their parameters; with a person's email, only those that ran as them."""
+    wanted = {"runs.kind": kind, "runs.status": status, "runs.runs_as": person}
+    if person is not None:
+        wanted["runs.runs_as_kind"] = "person"
+    given = {column: value for column, value in wanted.items() if value is not None}
+    where = " AND ".join(f"{column} = ?" for column in given) or "1 = 1"
+    return _run(
+        f"""SELECT {_RUN} FROM runs LEFT JOIN turns ON turns.id = runs.turn_id
+            WHERE {where} ORDER BY runs.created_at DESC, runs.id LIMIT 200""",
+        *given.values(),
+    )
+
+
+def get_run(id: str) -> dict[str, Any] | None:
+    """With its parameters, and its steps in order."""
+    found = _run(
+        f"SELECT {_RUN}, runs.parameters FROM runs LEFT JOIN turns ON turns.id = runs.turn_id WHERE runs.id = ?", id
+    )
+    if not found:
+        return None
+    steps = _run(
+        """SELECT name, position, attempt, status, input, output, error, idempotency_key AS "idempotencyKey",
+             started_at AS "startedAt", ended_at AS "endedAt"
+           FROM steps WHERE run_id = ? ORDER BY position, attempt""",
+        id,
+    )
+    for step in steps:
+        step |= {key: clean(json.loads(step[key] or "null")) for key in ("input", "output")}
+    return found[0] | {"parameters": clean(json.loads(found[0]["parameters"])), "steps": steps}
+
+
+def unfinished_workflow_runs() -> list[dict[str, Any]]:
+    """The oldest first. Not those waiting for something."""
+    return _run(
+        f"""SELECT {_RUN} FROM runs LEFT JOIN turns ON turns.id = runs.turn_id
+            WHERE runs.kind = 'workflow' AND runs.status IN ('queued', 'running') ORDER BY runs.created_at, runs.id"""
+    )
+
+
+def insert_step(run_id: str, name: str, position: int, attempt: int, idempotency_key: str, input: str) -> str:
+    id = str(uuid4())
+    _run(
+        """INSERT INTO steps (id, run_id, name, position, attempt, idempotency_key, status, input, started_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?)""",
+        *(id, run_id, name, position, attempt, idempotency_key, input, now()),
+    )
+    return id
+
+
+def finish_step(id: str, status: str, output: str | None, error: str | None) -> None:
+    _run(
+        "UPDATE steps SET status = ?, output = ?, error = ?, ended_at = ? WHERE id = ?",
+        *(status, output, error, now(), id),
     )
