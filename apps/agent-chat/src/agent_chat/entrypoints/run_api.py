@@ -1,4 +1,5 @@
-"""Reading and deleting the run records, and starting a workflow by hand or from a program."""
+"""Reading and deleting the run records, and starting a workflow by hand or from a program, which can then read its
+own runs."""
 
 from typing import Annotated, Any, Literal
 
@@ -22,12 +23,28 @@ async def list_runs(user: auth.SignedIn, kind: Kind | None = None, status: Statu
     return {"runs": db.list_runs(kind, status, None if user.is_admin else user.email)}
 
 
+async def _reader(request: Request) -> auth.User | auth.ApiCaller:
+    """A signed-in person, or a program with an API key: a wrong key is refused whatever the session."""
+    if "authorization" in request.headers:
+        if caller := auth.api_caller(request):
+            return caller
+        raise HTTPException(401, "Invalid API key.")
+    if user := auth.current_user(request):
+        return user
+    raise HTTPException(401, "Not signed in.")
+
+
 @router.get("/api/runs/{id}")
-async def read_run(id: str, user: auth.SignedIn) -> dict[str, Any]:
-    """With its parameters and every attempt at its steps. A chat turn has no steps: its trace has the details."""
+async def read_run(id: str, reader: Annotated[auth.User | auth.ApiCaller, Depends(_reader)]) -> dict[str, Any]:
+    """With its parameters and every attempt at its steps. A chat turn has no steps: its trace has the details.
+    A person reads their own runs and an admin everyone's. A program reads the runs that ran as its API key, which is
+    how it gets the result of a workflow it started."""
     run = db.get_run(id)
-    own = run and (run["runsAsKind"], run["runsAs"]) == ("person", user.email)
-    if not run or not (own or user.is_admin):
+    if isinstance(reader, auth.ApiCaller):
+        may = run and (run["runsAsKind"], run["runsAs"]) == ("api_key", reader.name)
+    else:
+        may = run and (reader.is_admin or (run["runsAsKind"], run["runsAs"]) == ("person", reader.email))
+    if not run or not may:
         raise HTTPException(404, "Not found.")
     return run
 

@@ -77,7 +77,8 @@ class World:
     """What the stand-ins do and what reached them."""
 
     def __init__(self) -> None:
-        self.model: Callable[[list[dict[str, Any]]], Any] = usual_model  # answers a text, tool calls, or a Response
+        # Answers a text, tool calls, or a Response; or an awaitable of one of them.
+        self.model: Callable[[list[dict[str, Any]]], Any] = usual_model
         self.model_requests: list[dict[str, Any]] = []
         self.delay = 0.0
         self.last_chunk: dict[str, Any] = {}
@@ -170,8 +171,23 @@ async def completions(request: Request) -> Response:
     if "x-api-key" in request.headers:
         return JSONResponse({"choices": [{"message": {"content": "7 installs"}}], "usage": {"prompt_tokens": 1}})
     reply = world.model(body["messages"])
+    if isawaitable(reply):  # a model that takes its time, or never answers
+        reply = await reply
     if isinstance(reply, Response):
         return reply
+    if not body.get("stream"):  # a workflow step's plain call (gateways.complete): the whole text at once
+        message = {"role": "assistant", "content": reply}
+        usage = {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}
+        return JSONResponse(
+            {
+                "id": "c",
+                "object": "chat.completion",
+                "created": 0,
+                "model": body["model"],
+                "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+                "usage": usage,
+            }
+        )
 
     async def chunks() -> AsyncIterator[str]:
         def chunk(delta: dict[str, Any], finish: str | None = None, **more: Any) -> str:

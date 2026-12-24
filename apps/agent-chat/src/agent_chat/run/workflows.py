@@ -5,7 +5,8 @@ it, and returns something JSON can hold. What a step returned is stored before t
 restart cut short goes on from its first unfinished step.
 
 That step then runs again, and so does one that is retried: a step with an effect elsewhere (an email, a CRM record) should
-send its idempotency key along, or look for the effect first.
+send its idempotency key along, or look for the effect first. A step that does many things of one kind can have each
+stored as it is done, so that only what is left is done again (StepContext.once).
 
 There is no workflow engine behind this. The rest of the app uses only Workflow, Step, StepContext, GiveUp, RunsAs,
 UnknownWorkflow, register, start and resume_unfinished, which is what a durable-execution library would have to provide
@@ -61,6 +62,16 @@ class StepContext:
     def add_usage(self, input_tokens: int = 0, output_tokens: int = 0) -> None:
         """Adds to the run's totals at once, so what a failed attempt used counts too."""
         db.add_usage(self.run_id, input_tokens, output_tokens)
+
+    async def once(self, item: str, make: Callable[[], Awaitable[Any]]) -> Any:
+        """For a step that does many things of one kind, such as a model call per article: what `make` returned for
+        this item is stored at once, and another attempt at the step, also after a restart, gets that back instead of
+        calling `make` again. The item's name must be the same in every attempt, and its result JSON like a step's.
+        What `make` raises is the step's to handle: nothing is stored then."""
+        key = f"{self.idempotency_key}:{item}"
+        if (stored := db.step_item(key)) is None:
+            stored = db.keep_step_item(key, self.run_id, _as_json(await make(), f"The result of {item}"))
+        return json.loads(stored)
 
 
 @dataclass(frozen=True)

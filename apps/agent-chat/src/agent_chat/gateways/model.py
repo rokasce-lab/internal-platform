@@ -1,5 +1,6 @@
 """The model gateway's client: one streamed model call through nexos.ai's OpenAI-compatible API, what a tool is to the
-model, and the call to an agent hosted in nexos.ai. The loop that makes the calls is run/loop.py."""
+model, and the call to an agent hosted in nexos.ai. The loop that makes the calls is run/loop.py. Also one plain model
+call for a workflow's step (`complete`), which is what a use case gets."""
 
 import json
 from collections.abc import Awaitable, Callable
@@ -152,3 +153,24 @@ async def _call_external(agent: ExternalAgent, request: dict[str, Any]) -> dict[
     except ValueError, LookupError, TypeError, AttributeError:
         pass  # not the shape of an answer
     raise RuntimeError(f"{agent.label} returned no answer: {answer.text[:500]}")
+
+
+@dataclass(frozen=True)
+class Completion:
+    """What one plain model call gave."""
+
+    text: str  # empty when the model said nothing
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+async def complete(messages: list[dict[str, Any]], model: str | None = None) -> Completion:
+    """One model call outside a chat turn, for a workflow's step: no tools, no stream and no trace. With the platform's
+    model unless another of the gateway's is named, and with the platform's own key, so the caller needs none. The step
+    counts what it used itself (StepContext.add_usage). A call that fails raises, as the client does."""
+    model = model or settings.required("NEXOS_MODEL_ID")
+    async with AsyncOpenAI(base_url=settings.nexos_api_url(), api_key=settings.required("NEXOS_API_KEY")) as client:
+        answer = await client.chat.completions.create(model=model, messages=messages)
+    text = answer.choices[0].message.content if answer.choices else None
+    used = answer.usage
+    return Completion(text or "", used.prompt_tokens if used else 0, used.completion_tokens if used else 0)
