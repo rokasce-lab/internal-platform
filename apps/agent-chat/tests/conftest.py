@@ -5,6 +5,8 @@ import httpx
 import pytest
 import standins
 
+GATEWAY_KEYS = {"MCP_KEY_FINANCE": "mcpk_finance", "MCP_KEY_NORDSEC_BASE": "mcpk_base"}
+
 
 @pytest.fixture(scope="session")
 def ui(tmp_path_factory: pytest.TempPathFactory) -> Path:
@@ -19,10 +21,15 @@ def ui(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def addresses(ui: Path) -> tuple[str, str]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("UI_DIR", str(ui))
+        for name, value in GATEWAY_KEYS.items():  # the server doesn't start without its agents' keys
+            patch.setenv(name, value)
+        for name in ("MCP_GATEWAY_CREDENTIAL", "NEXOS_APPS_AGENT_ID"):
+            patch.delenv(name, raising=False)
         from agent_chat import chat, main, runs
-    runs.KEEP_ALIVE_S = 0.2
-    chat.AGENT_WAIT_S = 1.0
-    return standins.serve(main.app), standins.serve(standins.app)
+
+        runs.KEEP_ALIVE_S = 0.2
+        chat.AGENT_WAIT_S = 1.0
+        return standins.serve(main.app), standins.serve(standins.app)
 
 
 @pytest.fixture
@@ -38,6 +45,7 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, addresses: tuple[str,
         "OIDC_ALLOWED_EMAILS": "",
         "OIDC_ALLOWED_DOMAIN": "example.com",
         "ADMIN_EMAILS": "Root@example.com",
+        "INVENTORY_READERS": "",
         "API_KEYS": "evals:key-1",
         "API_GATEWAY_KEYS": "evals:mcpk_evals",
         "APP_URL": "https://platform.test",
@@ -45,8 +53,7 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, addresses: tuple[str,
         "NEXOS_API_KEY": "model-key",
         "NEXOS_MODEL_ID": "a-model",
         "MCP_GATEWAY_URL": f"{outside}/mcp",
-        "MCP_KEY_FINANCE": "mcpk_finance",
-        "MCP_KEY_NORDSEC_BASE": "mcpk_base",
+        **GATEWAY_KEYS,
         "MCP_GATEWAY_CREDENTIAL": "",
         "NEXOS_APPS_AGENT_ID": "",
         "NEXOS_AGENT_API_KEY": "",

@@ -159,7 +159,7 @@ sequenceDiagram
 ```
 
 The gateway can't tell people apart. Its log shows the agent's service account, and only the platform's trace says who
-asked. A missing key fails that agent.
+asked. The server doesn't start while an agent's key is missing.
 
 ### Token naming the person
 

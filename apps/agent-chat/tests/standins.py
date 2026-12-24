@@ -46,6 +46,12 @@ def other_query(sql: str) -> str:
     return "users: 7"
 
 
+@gateway.tool(name="crm_find")
+def find(customer: str) -> str:
+    """Finds a customer."""
+    return "customers: 3"
+
+
 def call(name: str, **arguments: Any) -> dict[str, Any]:
     return {"name": name, "arguments": json.dumps(arguments)}
 

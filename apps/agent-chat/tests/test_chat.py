@@ -10,9 +10,8 @@ import pytest
 from fastapi import Response
 from standins import World, call
 
-from agent_chat import db, runs
+from agent_chat import db, manifests, runs
 from agent_chat.agents import _say_status, answer_text
-from agent_chat.definitions import DOMAIN_AGENTS
 from agent_chat.messages import for_model
 from agent_chat.tracer import Tracer, error_text
 
@@ -341,9 +340,9 @@ def test_a_gateway_refusal_says_its_status(ana: httpx.Client, world: World, stat
     assert "mcpk_finance" not in json.dumps(ana.get("/api/conversations/c1/trace").json())
 
 
-def test_a_refusal_of_a_request_without_a_credential_says_its_status() -> None:
+def test_a_refusal_of_a_request_without_a_credential_says_its_status(world: World) -> None:
     async def scenario() -> None:
-        check = _say_status(DOMAIN_AGENTS[0], None)
+        check = _say_status(manifests.agents()[0], None)
         refusal = httpx2.MockTransport(lambda request: httpx2.Response(401, text="sign in first"))
         async with httpx2.AsyncClient(transport=refusal, event_hooks={"response": [check]}) as client:
             await client.get("http://gateway.test/mcp")
@@ -578,10 +577,8 @@ def test_the_nexos_hosted_agent_is_not_for_programs(visitor: httpx.Client, world
 
 
 @pytest.mark.parametrize("asker", ["person", "program"])
-def test_an_agent_without_gateway_tools_is_not_run(
-    ana: httpx.Client, world: World, monkeypatch: Any, asker: str
-) -> None:
-    monkeypatch.setenv("MCP_TOOL_PREFIX_FINANCE", "not-granted_")
+def test_an_agent_without_gateway_tools_is_not_run(ana: httpx.Client, world: World, asker: str) -> None:
+    world.hidden_tools = {"": {"bq-finance_run_query"}}  # from the service accounts, which name nobody
     both_agents(world)
     if asker == "person":
         assert ask(ana, "Everything?")[-1]["type"] == "finish"

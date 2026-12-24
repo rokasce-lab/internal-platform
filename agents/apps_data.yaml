@@ -1,0 +1,15 @@
+id: apps_data
+label: Apps data agent (nexos)
+kind: external
+owner_team: PLACEHOLDER-OWNER-TEAM
+purpose: >-
+  Answers questions about the apps for people, with an agent hosted in nexos.ai.
+entry_points: [web_chat]
+data_classes:
+  - "Apps data: installs, usage, store metrics and other app analytics"
+http:
+  agent_id_env: NEXOS_APPS_AGENT_ID
+  api_key_env: NEXOS_AGENT_API_KEY
+routing_description: >-
+  Answers questions about apps data (app installs, usage, store metrics and other app analytics).
+  Hosted in nexos.ai.

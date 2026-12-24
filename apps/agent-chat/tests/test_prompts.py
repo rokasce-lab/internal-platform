@@ -1,12 +1,13 @@
-from dataclasses import replace
+from pathlib import Path
 
 import httpx
 import pytest
+import yaml
 from conftest import sign_in
 from standins import World, call
 from test_chat import KEY, ask
 
-from agent_chat import db, prompts
+from agent_chat import db, prompts, settings
 
 ORCHESTRATOR = "orchestrator.instructions"
 
@@ -107,16 +108,30 @@ def test_a_domain_agent_is_sent_to_the_context_files(
     assert [name for name in removed if name in system["content"]] == []
 
 
-def test_a_new_default_leaves_edited_prompts_alone(root: httpx.Client, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_admins_edit_survives_a_changed_agent_file(
+    root: httpx.Client, world: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     edited, untouched = "finance.instructions", "nordsec_base.instructions"
     root.post(f"/api/prompts/{edited}", json={"text": "You count money."})
-    for key in (edited, untouched):  # the next release has other defaults
-        monkeypatch.setitem(prompts.EDITABLE, key, replace(prompts.EDITABLE[key], defaultText="The new default."))
+    root.post("/api/prompts/finance.description", json={"text": "Money."})
+
+    next_release = tmp_path / "agents"  # with other defaults
+    next_release.mkdir()
+    for file in settings.agents_dir().glob("*.yaml"):
+        agent = yaml.safe_load(file.read_text()) | {"routing_description": "The new description."}
+        if agent["kind"] == "domain":
+            agent["instructions"] = "The new default."
+        (next_release / file.name).write_text(yaml.safe_dump(agent))
+    monkeypatch.setenv("AGENTS_DIR", str(next_release))
 
     now = listed(root)
     assert (now[edited]["text"], now[edited]["version"]) == ("You count money.", 1)
     assert now[edited]["defaultText"] == "The new default."  # the page offers it
     assert (now[untouched]["text"], now[untouched]["version"]) == ("The new default.", "default")
+    ask(root, "Revenue?")
+    orchestrator, finance = (request["messages"][0]["content"] for request in world.model_requests[:2])
+    assert "- finance: Money.\n- nordsec_base: The new description." in orchestrator
+    assert finance == "You count money."
 
     root.post(f"/api/prompts/{edited}", json={})
     assert listed(root)[edited]["text"] == "The new default."

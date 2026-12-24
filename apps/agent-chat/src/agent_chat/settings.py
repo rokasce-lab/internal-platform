@@ -26,6 +26,11 @@ def pairs(name: str) -> dict[str, str]:
     return {key.strip().lower(): value.strip() for key, colon, value in split if key and colon}
 
 
+def agents_dir() -> Path:
+    """The folder with the agents' definitions (manifests.py)."""
+    return Path(optional("AGENTS_DIR", "../../agents"))
+
+
 def nexos_api_url() -> str:
     return optional("NEXOS_API_URL", "https://api.nexos.ai/v1").rstrip("/")
 
@@ -57,6 +62,11 @@ def sign_in_domain() -> str:
 def sign_in_emails() -> set[str]:
     """The people who may sign in whatever their domain."""
     return {email.lower() for email in names("OIDC_ALLOWED_EMAILS")}
+
+
+def inventory_readers() -> set[str]:
+    """The people who may read the inventory of agents (inventory.py) without being admins."""
+    return {email.lower() for email in names("INVENTORY_READERS")}
 
 
 def names_the_person() -> bool:

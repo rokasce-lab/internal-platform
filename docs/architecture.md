@@ -1,7 +1,8 @@
 # Architecture
 
 What the server does, and what happens between a question and its answer. Who is who at each step is in
-[identity.md](identity.md); settings are in [configuration.md](configuration.md).
+[identity.md](identity.md); settings are in [configuration.md](configuration.md); how an agent is defined is in
+[agents.md](agents.md).
 
 ## The parts
 
@@ -79,6 +80,9 @@ conversation belongs to the API key and not to a person.
 page of business-context-service. For the last one the server passes `/business-context/api/v1/...` on to that service
 and says who is asking; the service decides what they may do.
 
+**The list of agents.** `GET /api/agents` answers admins and `INVENTORY_READERS` with the orchestrator and every
+loaded agent, as JSON: see [the inventory](agents.md#the-inventory).
+
 ## One chat turn
 
 ```mermaid
@@ -116,8 +120,8 @@ sequenceDiagram
 
 - **The orchestrator only routes.** It has no data tools, just one tool per agent. It may make 6 model calls in a turn,
   and runs the agents it calls in one step in parallel.
-- **A domain agent is configuration** ([`definitions.py`](../apps/agent-chat/src/agent_chat/definitions.py)): a prompt, a
-  description for routing, a gateway key and a tool prefix. It doesn't see the conversation, only the task the
+- **A domain agent is configuration**, one reviewed file in [`agents/`](../agents): a prompt, a description for routing, a
+  gateway key and a tool prefix. See [agents.md](agents.md). It doesn't see the conversation, only the task the
   orchestrator wrote. The orchestrator's model sees only its final answer.
 - **Tools are filtered by name.** An agent gets the gateway tools whose names start with its prefix, such as
   `bq-finance_`. This keeps an agent to its domain; it is not access control, which is the gateway's job.
@@ -126,7 +130,8 @@ sequenceDiagram
   whoever asked has no access to it.
 - **A failure usually stays small.** When a tool or an agent fails, the model that called it reads the error and can
   carry on. A failed model call in the orchestrator ends the turn. So does an API key without a gateway key.
-- **The apps data agent** is offered only when `NEXOS_APPS_AGENT_ID` is set, and never to the tool API.
+- **An agent is offered only at the entry points its file lists.** The apps data agent is for people only, and only when
+  `NEXOS_APPS_AGENT_ID` is set.
 
 ### Turns outlive requests
 
@@ -162,7 +167,8 @@ Requests to the gateway carry the id of their span, so a trace can be joined to 
 Admins edit the agents' prompts at `/admin/prompts`. Every save, reset or restore adds a new version, and the newest one
 is in effect. A turn reads the prompts once, when it starts, and its trace records which versions it used.
 
-The defaults are in `definitions.py`. Changing a default reaches only prompts that have no saved version.
+The agents' defaults are in their files in [`agents/`](../agents), and the orchestrator's is in `definitions.py`.
+Changing a default reaches only prompts that have no saved version.
 
 ## Storage
 
