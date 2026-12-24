@@ -1,25 +1,35 @@
-"""The event types, read from event_types.yaml beside this file when the use case is imported: a broken list stops the
-server, as a broken agent's file does."""
+"""The event types, in event_types.yaml beside this file: read and checked by the platform when the server starts, as
+the workflow's settings, so that a broken list stops the server. A step gets the run's copy
+(`context.settings["event_types"]`)."""
 
 from pathlib import Path
+from typing import Annotated
 
-import yaml
+from pydantic import AfterValidator, BaseModel, ConfigDict, RootModel, StringConstraints
 
-FILE = Path(__file__).with_name("event_types.yaml")
+from agent_chat.run import Settings
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
-def _read() -> dict[str, str]:
-    listed = yaml.safe_load(FILE.read_text(encoding="utf-8"))
-    types: dict[str, str] = {}
-    for entry in listed if isinstance(listed, list) else [None]:
-        if not isinstance(entry, dict) or set(entry) != {"id", "description"}:
-            raise ValueError(f"{FILE.name} must be a list of entries with an id and a description, not {entry!r}.")
-        id, description = str(entry["id"]).strip(), str(entry["description"]).strip()
-        if not id or not description or id in types:
-            raise ValueError(f"{FILE.name}: every entry needs a description and an id of its own, not {entry!r}.")
-        types[id] = description
+class EventType(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    id: Text
+    description: Text
+
+
+def _different(types: list[EventType]) -> list[EventType]:
+    ids = [type.id for type in types]
+    if twice := sorted({id for id in ids if ids.count(id) > 1}):
+        raise ValueError(f"every entry needs an id of its own, and {', '.join(twice)} is there more than once")
     return types
 
 
-EVENT_TYPES = _read()
-"""What each event type means, by its id, in the file's order."""
+class EventTypes(RootModel[Annotated[list[EventType], AfterValidator(_different)]]):
+    def by_id(self) -> dict[str, str]:
+        """What each event type means, by its id, in the file's order."""
+        return {type.id: type.description for type in self.root}
+
+
+EVENT_TYPES = Settings("event_types", Path(__file__).with_name("event_types.yaml"), EventTypes)

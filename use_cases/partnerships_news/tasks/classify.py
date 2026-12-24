@@ -7,7 +7,7 @@ from agent_chat.run import StepContext
 
 from .. import checks, parameters
 from ..asking import NoAnswer, ask
-from ..event_types import EVENT_TYPES
+from ..event_types import EventTypes
 from ..parameters import Company
 
 INSTRUCTIONS = """You screen news for a partnerships team. The team keeps a list of companies that it works with, \
@@ -43,20 +43,24 @@ async def classify(context: StepContext) -> dict[str, Any]:
     are still open."""
     asked = parameters.read(context.parameters)
     companies = {company.id: company for company in asked.companies}
+    listed: EventTypes = context.settings["event_types"]
+    types = listed.by_id()
     judged: list[dict[str, Any]] = []
     for number, article in enumerate(context.results["dedup"]["articles"]):
         company = companies[article["company_id"]]
-        verdict = await context.once(f"article-{number}", lambda a=article, c=company: _judge(context, c, a))
+        verdict = await context.once(f"article-{number}", lambda a=article, c=company: _judge(context, types, c, a))
         judged.append({key: value for key, value in article.items() if key != "snippet"} | verdict)
     return {"articles": judged}
 
 
-async def _judge(context: StepContext, company: Company, article: dict[str, Any]) -> dict[str, Any]:
+async def _judge(
+    context: StepContext, types: dict[str, str], company: Company, article: dict[str, Any]
+) -> dict[str, Any]:
     """`{outcome: "event", event_type, score, why}`, `{outcome: "off_topic"}`, or `{outcome: "unclassified", problem}`
     when the model's reply could not be used, or it refused, twice in a row (asking.py): that does not fail the run."""
     event_types = {
         id: description
-        for id, description in EVENT_TYPES.items()
+        for id, description in types.items()
         if id != LOST_PARTNER_CHANGE or company.status == "lost_partner"
     }
     messages = [

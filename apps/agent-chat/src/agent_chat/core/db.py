@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS runs (
   runs_as TEXT NOT NULL,
   runs_as_subject TEXT,
   parameters TEXT NOT NULL DEFAULT '{}',
+  context TEXT NOT NULL DEFAULT '[]',
   idempotency_key TEXT,
   turn_id TEXT UNIQUE REFERENCES turns(id) ON DELETE CASCADE,
   status TEXT NOT NULL,
@@ -129,6 +130,9 @@ def _open(data_dir: str) -> sqlite3.Connection:
     db = sqlite3.connect(Path(data_dir) / "agent-chat.sqlite", autocommit=True, check_same_thread=False)
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA + RUNS_SCHEMA)
+    # Columns added since a table was first made, which CREATE TABLE IF NOT EXISTS leaves out.
+    if "context" not in {column["name"] for column in db.execute("PRAGMA table_info(runs)")}:
+        db.execute("ALTER TABLE runs ADD COLUMN context TEXT NOT NULL DEFAULT '[]'")
     # Turns run in memory (runs.py): any still "running" now died with the last process.
     for table in ("turns", "spans"):
         ended = f"UPDATE {table} SET status = 'error', error = ?, ended_at = ? WHERE status = 'running'"
@@ -320,15 +324,17 @@ def create_workflow_run(
     runs_as: tuple[str, str, str | None],
     parameters: str,
     idempotency_key: str | None,
+    context: str = "[]",
 ) -> tuple[str, bool]:
-    """The run's id, and whether it is new: the same caller's idempotency key gives the run it was first used for."""
+    """The run's id, and whether it is new: the same caller's idempotency key gives the run it was first used for.
+    `context` is the settings the run is given, as JSON: `[{name, version, values}]`."""
     kind, who, subject = runs_as
     added = _run(
         """INSERT INTO runs (id, kind, name, version, trigger, runs_as_kind, runs_as, runs_as_subject, parameters,
-             idempotency_key, status, created_at)
-           VALUES (?, 'workflow', ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
+             context, idempotency_key, status, created_at)
+           VALUES (?, 'workflow', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
            ON CONFLICT (name, runs_as_kind, runs_as, idempotency_key) DO NOTHING RETURNING id""",
-        *(str(uuid4()), name, version, trigger, kind, who, subject, parameters, idempotency_key, now()),
+        *(str(uuid4()), name, version, trigger, kind, who, subject, parameters, context, idempotency_key, now()),
     )
     if added:
         return added[0]["id"], True
@@ -370,9 +376,11 @@ def list_runs(kind: str | None = None, status: str | None = None, person: str | 
 
 
 def get_run(id: str) -> dict[str, Any] | None:
-    """With its parameters, and its steps in order."""
+    """With its parameters, the settings it was given (`context`), and its steps in order."""
     found = _run(
-        f"SELECT {_RUN}, runs.parameters FROM runs LEFT JOIN turns ON turns.id = runs.turn_id WHERE runs.id = ?", id
+        f"""SELECT {_RUN}, runs.parameters, runs.context FROM runs LEFT JOIN turns ON turns.id = runs.turn_id
+            WHERE runs.id = ?""",
+        id,
     )
     if not found:
         return None
@@ -384,7 +392,8 @@ def get_run(id: str) -> dict[str, Any] | None:
     )
     for step in steps:
         step |= {key: clean(json.loads(step[key] or "null")) for key in ("input", "output")}
-    return found[0] | {"parameters": clean(json.loads(found[0]["parameters"])), "steps": steps}
+    decoded = {key: clean(json.loads(found[0][key])) for key in ("parameters", "context")}
+    return found[0] | decoded | {"steps": steps}
 
 
 def delete_run(id: str) -> None:

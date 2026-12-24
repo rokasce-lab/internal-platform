@@ -3,10 +3,12 @@
 from agent_chat.run import Step, Workflow
 
 from . import config
+from .event_types import EVENT_TYPES
 from .tasks.classify import classify
 from .tasks.collect import collect
 from .tasks.dedup import dedup
 from .tasks.deliver import deliver
+from .tuning import TUNING
 
 
 def workflow() -> Workflow:
@@ -23,4 +25,5 @@ def workflow() -> Workflow:
             Step("deliver", deliver),
         ),
         allowed_api_keys=config.allowed_api_keys(),
+        settings=(TUNING, EVENT_TYPES),  # files beside this one, read by the platform: tuning.yaml, event_types.yaml
     )

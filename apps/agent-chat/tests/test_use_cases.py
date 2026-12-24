@@ -1,6 +1,7 @@
 """The server finds its use cases: the packages in USE_CASES_DIR (fixtures/use_cases here)."""
 
 import asyncio
+import hashlib
 import sys
 from pathlib import Path
 
@@ -20,6 +21,11 @@ def test_a_use_cases_workflow_is_there_when_the_server_has_started(visitor: http
     assert answer.status_code == 202
     run = wait_for(lambda: over(answer.json()["runId"]))
     assert (run["status"], run["version"], run["steps"][0]["output"]) == ("succeeded", "1", "Hello, Ana!")
+
+    # The step said what words.yaml says, and the run keeps which version of it that was.
+    version = f"sha256:{hashlib.sha256((USE_CASES / 'greeting/words.yaml').read_bytes()).hexdigest()}"
+    read = root.get(f"/api/runs/{run['id']}").json()
+    assert read["context"] == [{"name": "words", "version": version, "values": {"greeting": "Hello"}}]
 
 
 def test_use_cases_are_loaded_once(addresses: tuple[str, str], monkeypatch: pytest.MonkeyPatch) -> None:

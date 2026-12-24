@@ -2,16 +2,20 @@
 its workflow runs here against the tests' model, with a news source of the tests'. Nothing outside is called."""
 
 import asyncio
+import hashlib
 import json
 import logging
 import sys
 from collections import Counter
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import httpx
 import pytest
+import yaml
 from conftest import sign_in
 from fastapi import Response
 from standins import World
@@ -362,7 +366,9 @@ def test_only_a_lost_partner_can_have_a_lost_partner_change(world: World, found:
 
 
 def news_event_types() -> dict[str, str]:
-    return sys.modules["use_cases.partnerships_news.event_types"].EVENT_TYPES
+    """As the platform read them from the file when the use case was loaded."""
+    [listed] = [source for source in workflows._loaded["partnerships-news"] if source.name == "event_types"]
+    return {entry["id"]: entry["description"] for entry in listed.values}
 
 
 def test_the_event_types_are_the_ones_in_the_file(news: ModuleType) -> None:
@@ -378,6 +384,18 @@ def test_the_event_types_are_the_ones_in_the_file(news: ModuleType) -> None:
         "reputation_risk",
         "other",
     ]
+
+
+def test_a_run_records_the_settings_it_was_given(news: ModuleType, found: dict) -> None:
+    """tuning.yaml and event_types.yaml, read through the platform: their values and the hash of each file."""
+    run = carry_out({"companies": [ACME], "since": SINCE})
+    folder = Path(news.__file__).parent
+    versions = {name: f"sha256:{hashlib.sha256((folder / f'{name}.yaml').read_bytes()).hexdigest()}"
+                for name in ("tuning", "event_types")}  # fmt: skip
+    assert [(source["name"], source["version"]) for source in run["context"]] == list(versions.items())
+    tuning, event_types = (source["values"] for source in run["context"])
+    assert tuning == {"keep_score": 60, "articles_per_company": 5, "days_back": 7}
+    assert event_types == yaml.safe_load((folder / "event_types.yaml").read_text())
 
 
 def test_a_reply_that_cannot_be_read_gets_one_more_try(world: World, found: dict) -> None:
@@ -461,6 +479,20 @@ def test_events_that_score_60_or_more_are_delivered(world: World, found: dict) -
     result = outputs(carry_out({"companies": [ACME], "since": SINCE}))["deliver"]
     assert [event["score"] for event in result["events"]] == [61, 60]
     assert (result["counts"]["low_score"], result["counts"]["kept"]) == (1, 2)
+
+
+def test_the_score_to_keep_is_the_one_the_run_was_given(
+    world: World, found: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tuning, event_types = workflows._loaded["partnerships-news"]
+    stricter = replace(tuning, values=tuning.values | {"keep_score": 61, "articles_per_company": 2})
+    monkeypatch.setitem(workflows._loaded, "partnerships-news", (stricter, event_types))
+    found["c-1"] = [article("One"), article("Two"), article("Three")]
+    scores = iter([60, 61])
+    world.model = lambda messages: verdict("other", next(scores))
+    result = outputs(carry_out({"companies": [ACME], "since": SINCE}))["deliver"]
+    assert [event["score"] for event in result["events"]] == [61]
+    assert (result["counts"]["collected"], result["counts"]["low_score"]) == (2, 1)
 
 
 def test_a_run_cut_short_in_classify_does_not_judge_an_article_twice(world: World, found: dict) -> None:

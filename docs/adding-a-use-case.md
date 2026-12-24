@@ -49,6 +49,7 @@ use_cases/partnerships_news/
 ├── tasks/          what the steps do
 ├── sources/        where the data comes from
 ├── checks/         what must hold before a result counts
+├── tuning.yaml     settings: values that decide what a run delivers, with their schema in tuning.py
 └── README.md       what it does, its parameters, result and settings
 ```
 
@@ -139,10 +140,15 @@ then records the article as unclassified instead of failing the run.
 
 ### 6. Keep the data and the settings where they can be found
 
-- **A list that people will want to change is a data file**, not text in a prompt: the event types are in
-  [`event_types.yaml`](../use_cases/partnerships_news/event_types.yaml). Don't call a folder `data`: git ignores it and
-  the image leaves it out.
-- **Settings are environment variables with the use case's name in front**, read in one module
+- **A value or a list that decides what a run delivers is a settings file**, not a constant in code or text in a
+  prompt: the score to keep, articles per company and days back are in
+  [`tuning.yaml`](../use_cases/partnerships_news/tuning.yaml), and the event types in
+  [`event_types.yaml`](../use_cases/partnerships_news/event_types.yaml). Declare each on the workflow with `Settings`,
+  a name and a schema ([`tuning.py`](../use_cases/partnerships_news/tuning.py)), and read it in a step from
+  `context.settings[name]`. The platform checks the file when the server starts and keeps a copy with each run:
+  see [a workflow's settings](architecture.md#a-workflows-settings). Don't read such a file yourself, and don't call a
+  folder `data`: git ignores it and the image leaves it out.
+- **What a deployment chooses is an environment variable with the use case's name in front**, read in one module
   ([`config.py`](../use_cases/partnerships_news/config.py)) and listed in the use case's README and in
   [`.env.example`](../apps/agent-chat/.env.example). Leave out a default that would do something nobody chose: without
   `PARTNERSHIPS_NEWS_SEARCH_MODEL` a run fails and says which setting is missing.
@@ -180,16 +186,17 @@ A use case's tests go in [`apps/agent-chat/tests`](../apps/agent-chat/tests), on
 ### 9. Write it up
 
 A `README.md` in the folder: what it does, its parameters, the result, the settings, and what was never
-checked against the real thing. Add the settings to `.env.example`.
+checked against the real thing. Add its environment variables to `.env.example`.
 
 ## When the platform lacks something
 
 A use case changes nothing in `agent_chat`. When it needs something that the platform doesn't offer, that is a change
 to the platform, reviewed on its own, and its name goes into the `__all__` of `agent_chat.run`, `agent_chat.gateways`
-or `agent_chat.connectors`. The first use case needed three, which every later one now has:
+or `agent_chat.connectors`. The first use case needed four, which every later one now has:
 
 | Needed for | Added to the platform |
 |---|---|
 | judging an article with a model | `complete` and `Completion` in `agent_chat.gateways`: one plain model call for a step |
 | not judging an article twice after a restart | `StepContext.once`: a step's items, stored one by one |
 | the master list app reading its results | `GET /api/runs/<id>` answers the API key that the run ran as |
+| tunable values and the event types, checked and recorded on each run | `Settings` in `agent_chat.run`, and `StepContext.settings` |

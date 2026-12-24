@@ -71,7 +71,7 @@ flowchart TB
     main["main.py<br/>puts the app together"]
     ep["entrypoints<br/>web chat, tool API, runs and workflows,<br/>sign-in, admin, the pages' files"]
     run["run<br/>agent loop, orchestrator, chat turns,<br/>workflow runner, agents' files and prompts"]
-    ctx["context<br/>business-context pass-through"]
+    ctx["context<br/>business-context pass-through,<br/>workflow settings"]
     gw["gateways<br/>MCP gateway client, model gateway client"]
     con["connectors<br/>none yet"]
     id["identity<br/>sign-in, sessions, API keys,<br/>what the gateway is shown"]
@@ -83,7 +83,7 @@ flowchart TB
   ep --> id
   run --> gw
   run --> id
-  run -.-> ctx
+  run --> ctx
   run -.-> con
   gw --> id
   ctx --> id
@@ -102,7 +102,7 @@ upwards: `core` imports no layer, and only `main.py` imports `entrypoints`.
 |---|---|---|
 | `entrypoints` | where requests come in: the web chat and the tool API, the run and workflow endpoints, sign-in, conversations and traces, the admin endpoints, the pages' files | every other layer |
 | `run` | doing the work: the agent loop, the orchestrator and its turns, chat turns that outlive their requests, the workflow runner and its records, loading the use cases, and what the agents are (files, prompts, inventory) | `core`, `identity`, `context`, `gateways`, `connectors` |
-| `context` | the business context. For now the pass-through to business-context-service, route included | `core`, `identity` |
+| `context` | the business context: the pass-through to business-context-service, route included, and the reader of a workflow's settings, which checks them and gives them a version | `core`, `identity` |
 | `gateways` | the clients of the MCP gateway and of the model gateway (nexos.ai: models and the agents hosted there), and the one plain model call that a workflow's step makes (`complete`) | `core`, `identity` |
 | `connectors` | clients for systems reached directly, not through a gateway. [None yet](../apps/agent-chat/src/agent_chat/connectors/README.md) | `core`, `identity` |
 | `identity` | who is asking and as whom the platform acts: sign-in, sessions, the allowlists, API keys, the token naming a person, the gateway key for whoever asks | `core` |
@@ -157,6 +157,7 @@ The layers came from one flat package. Functions kept their names; the modules t
 | `messages.py` | `core/messages.py` | the format of stored and streamed messages |
 | new | `run/use_cases.py` | imports the use cases at startup (`USE_CASES_DIR`) |
 | new | `connectors/` | empty, with a README |
+| new | `context/workflow_settings.py` | reading and checking a workflow's settings |
 
 ## Entry points
 
@@ -281,6 +282,7 @@ table, `runs`, which says who it ran as, what started it, how it ended, when, an
 | `version` | empty: the trace has the version of each prompt | the workflow's |
 | `trigger` | `chat` for the page, `api` for the tool API | `manual` for an admin, `api` for a program |
 | Details | its trace, by `turn_id`. The run has the same id as the turn | its rows in `steps` |
+| `context` | empty | the settings it was given: name, version and values of each source |
 | After a restart | failed | resumed |
 
 `runs_as_kind` is `person` or `api_key`, and `runs_as` the email or the key's name.
@@ -327,10 +329,52 @@ stateDiagram-v2
   already, also when it has failed or the parameters differ. Without a key, every request starts a new run.
 - **A step calls a model with `complete`** from `agent_chat.gateways`: one call with the platform's key, without tools,
   stream or trace. The step adds the tokens to the run with `context.add_usage`.
+- **A step gets the workflow's settings** as `context.settings[name]`: the run's copy, checked again for each
+  attempt. See [a workflow's settings](#a-workflows-settings).
 - **A step can keep its parts one by one.** `await context.once(item, make)` stores what `make` returned for this item
   in `step_items`, under the step's idempotency key and the item's name. Another attempt at the step gets the stored
   result instead of calling `make` again. It is for a step that does many things of one kind, such as a model call per
   article. The item's result is JSON with the same limit as a step's, and an item that raises is not stored.
+
+### A workflow's settings
+
+Some values decide what a workflow delivers: the score at which an event is kept, how far back to look, a list of event
+types. They are a workflow's settings, not its parameters: the caller doesn't choose them, the use case's owners do.
+
+A use case keeps each source in a file in its folder (YAML, or JSON), and declares it on the workflow with a name and a
+schema ([`workflow_settings.py`](../apps/agent-chat/src/agent_chat/context/workflow_settings.py)):
+
+```python
+TUNING = Settings("tuning", Path(__file__).with_name("tuning.yaml"), Tuning)  # name, file, schema
+Workflow("partnerships-news", "1", steps, settings=(TUNING, EVENT_TYPES))
+```
+
+- **They are checked when the server starts.** `register` reads every source and checks it against its schema: any type
+  that pydantic checks, such as a model or `list[...]`. A file that is missing or isn't YAML, or a value that the
+  schema refuses, stops the server with the workflow, the file and the field: `Workflow partnerships-news:
+  .../tuning.yaml: keep_score: Input should be less than or equal to 100`.
+- **Each run keeps a copy.** When a run is created, the checked values of every source and their version, the SHA-256
+  of the file's content, are written to the run's `context`: `[{name, version, values}]`. Together they must be JSON of
+  at most 256 Ki characters, as a step's result, or the server doesn't start.
+- **Steps compute with the copy**, in every attempt and after a restart, not with the file as it is now. A run that a
+  deploy cut short goes on with the values it started with. A copy that the workflow's schema now refuses, or a run
+  without one, fails the run before any step: change the workflow's `version` along with a schema.
+- **A change is a pull request and a deploy**, as for the code next to it.
+
+Only reading files is built. Reading from business-context-service would change how `load` reads, and would change no
+use case.
+
+**Why it is built this way.** These were the choices, and why each was taken:
+
+| Question | Chosen | Instead of | Why |
+|---|---|---|---|
+| Who reads the file? | the platform, in `context` | the use case, at import | Checking at startup, the version and the copy on the run are then the same for every use case, and so is the one place to change when the values move |
+| Where do the values live for now? | in the use case's folder | a settings table and admin page in this server | A table here would be a second place where business rules are written, beside business-context-service, against writing context once. A file costs nothing to run |
+| When do they move, and where to? | into business-context-service, once a team that doesn't use git must change its values | staying in git | That service is where the teams already write their context. The move changes how `load` reads; its version is the service's version id. Read through the gateway's business-context connector if it can return a file exactly, so that the run's identity and the connector's reader lists apply |
+| What does a run keep? | the values, with their version | the version only | Retries and resumed runs must compute with what the run started with, and the service serves only its newest build. The record also says exactly what a run used |
+| Which file goes where? | the one who must approve a change decides | everything in one place | If an engineer must, because code, tests or a caller's contract change with it, the file stays in the use case's folder. If the business team alone decides, it belongs in business-context-service. The news event types stay in the folder: callers read their ids, and the code treats one specially |
+
+Agents don't use this: they read their notes through a gateway tool, and a turn's trace records its prompt versions.
 
 ### After a restart
 
@@ -346,13 +390,14 @@ A run fails instead of going on when:
 - whoever it runs as could no longer start it: a person who is no longer an admin or allowed to sign in, a removed
   API key, or one that the workflow no longer names
 - the same step was cut short 3 times, as it may be what brings the server down
+- the run has no copy of a source of settings that the workflow declares, or its copy fails the schema
 
 ### Endpoints
 
 | Request | For | Answer |
 |---|---|---|
-| `GET /api/runs?kind=&status=` | signed-in people: their own runs; admins: everyone's | the newest 200, without parameters and steps |
-| `GET /api/runs/<id>` | the same, and programs: the runs that ran as their API key | the run with its parameters and every attempt at its steps, with each step's result; else `404` |
+| `GET /api/runs?kind=&status=` | signed-in people: their own runs; admins: everyone's | the newest 200, without parameters, context and steps |
+| `GET /api/runs/<id>` | the same, and programs: the runs that ran as their API key | the run with its parameters, the settings it was given (`context`), and every attempt at its steps, with each step's result; else `404` |
 | `POST /api/workflows/<name>/runs` | admins, from the platform's own pages; programs whose API key the workflow names | `202` with `runId` and `status`; `200` for a run that exists already; `400` for parameters that are too large; `404` for a workflow that doesn't exist or that the program may not start |
 | `DELETE /api/runs/<id>` | admins, from the platform's own pages | `200` once the workflow run and its steps are deleted; `409` while it is queued or running; `404` for a chat turn's run, which is deleted with its conversation |
 
@@ -377,8 +422,8 @@ Changing a default reaches only prompts that have no saved version.
 
 ## Storage
 
-One SQLite file, `agent-chat.sqlite` in `DATA_DIR`. The tables are created at startup if they are missing; there is no
-migration tool.
+One SQLite file, `agent-chat.sqlite` in `DATA_DIR`. The tables are created at startup if they are missing, and so is a
+column added since (`runs.context`); there is no migration tool.
 
 ```mermaid
 erDiagram
@@ -432,6 +477,7 @@ erDiagram
     text runs_as "email or name"
     text runs_as_subject "a person's id at the provider"
     text parameters "JSON"
+    text context "JSON: the settings it was given"
     text idempotency_key "the caller's"
     text turn_id FK
     text status "queued, running, succeeded, failed, cancelled"

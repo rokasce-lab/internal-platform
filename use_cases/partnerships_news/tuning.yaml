@@ -1,0 +1,11 @@
+# The numbers that tune what a run delivers. The platform reads this file when the server starts, checks it against
+# `Tuning` in tuning.py, and copies the values with the file's hash onto every run: a run, also one resumed after a
+# restart, keeps the values it started with. A change is a pull request and a deploy.
+
+# Events that score this or more are kept (0 to 100).
+keep_score: 60
+# Articles kept for one company: the first ones the source gave that pass the check (1 to 5, so that a step's result
+# stays within what a run stores).
+articles_per_company: 5
+# How far back "recent" goes, in days, when a run names no `since` (1 to 365).
+days_back: 7

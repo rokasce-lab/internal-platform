@@ -1,5 +1,5 @@
-"""The use case's settings: environment variables like the platform's, read when they are used. README.md has the
-list."""
+"""The use case's environment variables, like the platform's, read when they are used. README.md has the list. The
+values that tune what a run delivers are not here: they are in tuning.yaml and event_types.yaml."""
 
 import os
 
