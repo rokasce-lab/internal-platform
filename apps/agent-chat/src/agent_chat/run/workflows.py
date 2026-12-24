@@ -25,6 +25,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -47,6 +48,9 @@ MAX_INTERRUPTIONS = 3
 """A step that was cut short by this many restarts isn't tried again: it may be what brings the server down."""
 
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
+
+_item_key: ContextVar[str | None] = ContextVar("item_key", default=None)
+"""The idempotency key of the item that `once` is making, for the tool calls made for it."""
 
 
 class GiveUp(Exception):
@@ -76,9 +80,11 @@ class StepContext:
         the service is the step's to say: caught, the step goes on; left alone, it fails the attempt like any error, and
         so does a gateway that can't be reached. GiveUp when what the run runs as has no credential for the gateway
         (nobody else's is used instead), and when that identity is not granted the tool: another attempt can't change
-        either. Each call is sent the step's idempotency key, as `idempotencyKey` in the request's `_meta`."""
+        either. Each call is sent an idempotency key as `idempotencyKey` in the request's `_meta`: inside `once`, the
+        item's; else the step's. A connector that writes refuses a second call to the same tool with the same key, so a
+        step that writes more than once makes each write inside `once`."""
         try:
-            return await mcp.call_tool(self.runs_as, name, arguments or {}, self.idempotency_key)
+            return await mcp.call_tool(self.runs_as, name, arguments or {}, _item_key.get() or self.idempotency_key)
         except (NoDataAccess, mcp.NotGranted) as error:
             raise GiveUp(str(error)) from None
 
@@ -86,10 +92,16 @@ class StepContext:
         """For a step that does many things of one kind, such as a model call per article: what `make` returned for
         this item is stored at once, and another attempt at the step, also after a restart, gets that back instead of
         calling `make` again. The item's name must be the same in every attempt, and its result JSON like a step's.
-        What `make` raises is the step's to handle: nothing is stored then."""
+        What `make` raises is the step's to handle: nothing is stored then. The gateway tools that `make` calls are sent
+        this item's idempotency key."""
         key = f"{self.idempotency_key}:{item}"
         if (stored := db.step_item(key)) is None:
-            stored = db.keep_step_item(key, self.run_id, _as_json(await make(), f"The result of {item}"))
+            token = _item_key.set(key)
+            try:
+                made = await make()
+            finally:
+                _item_key.reset(token)
+            stored = db.keep_step_item(key, self.run_id, _as_json(made, f"The result of {item}"))
         return json.loads(stored)
 
 

@@ -312,9 +312,11 @@ what the run runs as, in both modes of `MCP_GATEWAY_CREDENTIAL`
 - **Each call opens its own connection**, whose requests all carry the id of the call's span: see
   [joining a trace](operations.md#joining-a-trace-to-the-gateways-usage-log). The span's `gatewayCredential` is
   `service-key`.
-- **A `401`** fails the call with "the platform's credential for the run's identity was not accepted". A `403` or a
-  `5xx` fails it with the gateway's error and status. The credential is left out of every error.
-- **What the identity may use is the gateway's to decide.** The platform doesn't list a workflow's tools.
+- **A `401`** fails the call with "the platform's credential for the run's identity was not accepted", and a `5xx` with
+  the gateway's error and status: the step may be tried again. A `403` ends the step at once (`GiveUp`): "the run's
+  identity is not granted the tool", with the gateway's error and status. The credential is left out of every error.
+- **What the identity may use is the gateway's to decide.** Before each call the platform lists the tools the gateway
+  offers that identity; a tool not among them ends the step at once, with the same message, and is never called.
 
 So a workflow without a service identity can call gateway tools only when a program starts it. A person who starts one
 by hand gets the error at the first tool call.

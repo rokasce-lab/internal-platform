@@ -213,6 +213,33 @@ def test_every_call_of_a_step_carries_its_idempotency_key(world: World) -> None:
     assert send not in (first, "")
 
 
+def test_each_item_of_a_step_sends_its_own_idempotency_key(world: World) -> None:
+    """A connector refuses a second write with the same key: two items' writes in one step must not share one, and an
+    item tried again must send the key it was first sent with."""
+
+    async def fetch(context: StepContext) -> Any:
+        async def look_up(customer: str) -> Any:
+            found = await context.call_tool("crm_lookup", {"customer": customer})
+            if customer == "zenith" and context.attempt == 1:
+                raise ConnectionError("again")
+            return found
+
+        found = [await context.once(name, lambda name=name: look_up(name)) for name in ("acme", "zenith")]
+        return found + [await context.call_tool("crm_lookup", {"customer": "initech"})]
+
+    world.errand["fetch"] = fetch
+    run = carry_out(started_by=PROGRAM)
+    assert run["status"] == "succeeded"
+    sent = [
+        (call["body"]["params"]["arguments"]["customer"], call["body"]["params"]["_meta"]["idempotencyKey"])
+        for call in gateway_calls(world)
+    ]
+    assert [customer for customer, _ in sent] == ["acme", "zenith", "zenith", "initech"]  # acme was kept
+    (_, acme), (_, zenith), (_, again), (_, step) = sent
+    assert zenith == again
+    assert len({acme, zenith, step}) == 3
+
+
 @pytest.mark.parametrize(
     ("started_by", "gateway_keys", "error"),
     [

@@ -114,7 +114,9 @@ Everything was tested against stand-ins only. Go through this in a test environm
 - [ ] The gateway accepts a session per tool call, and the calls of a whole run stay under its limit per key.
 - [ ] A tool that the service account isn't offered fails the step at once, without another attempt, with a message
   that says so.
-- [ ] A connector that writes refuses a second call with the same `idempotencyKey` in the request's `_meta`.
+- [ ] A connector that writes refuses a second call to the same tool with the same `idempotencyKey` in the request's
+  `_meta`, and accepts calls with other keys. A step that writes more than once makes each write inside
+  `context.once`, which gives each item its own key.
 - [ ] `GET /api/runs/<id>?trace=true`, as an admin, shows the call, and its span's id is the usage log's `request_id`.
 
 **Other systems, if used**
@@ -184,7 +186,8 @@ python -m sqlite3 /data/agent-chat.sqlite "
 ```
 
 Tool lists and tool calls also carry W3C trace context: `traceparent` in the MCP request's `_meta`. A workflow step's
-tool call also has `idempotencyKey` there: the step's, the same in every attempt and after a restart. Its trace id is the
+tool call also has `idempotencyKey` there, the same in every attempt and after a restart: inside `context.once` the
+item's, else the step's. Its trace id is the
 turn's id without dashes, or the run's for a workflow's step, and its parent id is the first 16 hex digits of the span's
 id. The span's attributes have both values, as `requestId` and `traceparent`.
 
