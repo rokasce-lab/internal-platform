@@ -6,7 +6,7 @@ the platform and for those who review it.
 There are two kinds of asker:
 
 - **A person**, signed in at the OpenID Connect provider, using the pages.
-- **A program**, known by the name of its API key, using the tool API.
+- **A program**, known by the name of its API key, using the tool API or starting workflows.
 
 ## Who the gateway sees
 

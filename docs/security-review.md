@@ -53,7 +53,7 @@ get no other admin right: put reviewers there. The fields, and what the list can
 5. **Sessions can't be revoked one by one.** Taking the person off the allowlist or changing `SESSION_SECRET` are the
    two ways.
 6. **API keys don't expire,** and there is no rate limit in the platform for them or for people.
-7. **Conversations go by email.** A reused email address gives its new owner the old conversations.
+7. **Conversations and runs go by email.** A reused email address gives its new owner the old conversations and runs.
 8. **The container runs as root,** so that it can write to `/data` (see the `Dockerfile`).
 9. **Answers can be older than rights.** What an agent once returned stays readable to the conversation's owner after
    they lose access at the gateway.

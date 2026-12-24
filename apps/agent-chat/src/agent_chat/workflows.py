@@ -8,7 +8,8 @@ That step then runs again, and so does one that is retried: a step with an effec
 send its idempotency key along, or look for the effect first.
 
 There is no workflow engine behind this. The rest of the app uses only Workflow, Step, StepContext, GiveUp, RunsAs,
-register, start and resume_unfinished, which is what a durable-execution library would have to provide in its place.
+UnknownWorkflow, register, start and resume_unfinished, which is what a durable-execution library would have to provide
+in its place.
 """
 
 import asyncio

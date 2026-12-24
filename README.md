@@ -68,7 +68,7 @@ Models: nexos.ai, one model for every agent, unless its file names another.
 
 | In `apps/agent-chat/src/agent_chat` | |
 |---|---|
-| `oidc.py`, `auth.py` | sign-in at the OpenID Connect provider; the session cookie and the tool API's keys |
+| `oidc.py`, `auth.py` | sign-in at the OpenID Connect provider; the session cookie and programs' API keys |
 | `main.py` | the app: sign-in, conversations, traces, the pages' files |
 | `chat.py` | asking a question: the page's stream and the tool API |
 | `runs.py` | chat turns that go on when the request is cut |

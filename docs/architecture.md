@@ -183,7 +183,8 @@ table, `runs`, which says who it ran as, what started it, how it ended, when, an
 
 `runs_as_kind` is `person` or `api_key`, and `runs_as` the email or the key's name.
 
-A chat turn is recorded as a run, but not run by the workflow runner. Its tokens are the sum of its model calls.
+A chat turn is recorded as a run, but not run by the workflow runner. Its tokens are the sum of its model calls
+and its calls to the apps data agent.
 Turns from before this table existed have no run.
 
 ### The workflow runner
