@@ -120,12 +120,24 @@ def return_path(target: str | None) -> str:
     return target if target and re.fullmatch(r"(/[\w-]+)+/?(#[!-~]*)?", target, re.ASCII) else "/"
 
 
-def api_caller(request: Request) -> str | None:
-    """For the tool API (G33): the API key's name, or None."""
+@dataclass(frozen=True)
+class ApiCaller:
+    """A program asking through the tool API, known by the name of its API key."""
+
+    name: str
+
+    @property
+    def owner(self) -> str:
+        """Of its conversations and traces."""
+        return f"api:{self.name}"
+
+
+def api_caller(request: Request) -> ApiCaller | None:
+    """For the tool API (G33): whose API key the request has, or None."""
     scheme, _, key = request.headers.get("authorization", "").partition(" ")
     if scheme != "Bearer" or not key.strip():
         return None
     for name, expected in settings.pairs("API_KEYS").items():
         if hmac.compare_digest(key.strip().encode(), expected.encode()):
-            return name
+            return ApiCaller(name)
     return None

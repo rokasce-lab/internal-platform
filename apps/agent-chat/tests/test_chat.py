@@ -335,7 +335,8 @@ def test_turns_that_died_with_the_server_are_marked(world: World, tmp_path: Any)
 def test_a_gateway_refusal_says_its_status(ana: httpx.Client, world: World, status: int) -> None:
     world.gateway_status = status
     [failed] = [chunk for chunk in ask(ana, "Revenue?") if chunk["type"] == "tool-output-error"]
-    assert f"MCP gateway: HTTP {status}: who are you?" in failed["errorText"]
+    assert f"MCP gateway: HTTP {status}: who are you? Bearer [credential]" in failed["errorText"]
+    assert "mcpk_finance" not in json.dumps(ana.get("/api/conversations/c1/trace").json())
 
 
 @pytest.mark.parametrize(
@@ -466,6 +467,76 @@ def test_the_tool_api_refuses(ana: httpx.Client) -> None:
     assert refusal(KEY, content="{") == (400, "body must be JSON")
     assert refusal(KEY, json=["message"]) == (400, '"message" is required')
     assert refusal(KEY, json={"message": "hi", "conversationId": "anas"}) == (404, "conversation not found")
+
+
+def both_agents(world: World) -> None:
+    """The orchestrator asks both domain agents, and each runs a query."""
+
+    def model(messages: list[dict[str, Any]]) -> Any:
+        if messages[-1]["role"] == "tool":
+            return "Done."
+        if "You are the orchestrator" in messages[0]["content"]:
+            return [call("finance", task="a"), call("nordsec_base", task="b")]
+        finance = "finance domain agent" in messages[0]["content"]
+        return [call("bq-finance_run_query" if finance else "bq-nordsec-base_run_query", sql="SELECT 1")]
+
+    world.model = model
+
+
+def credentials(world: World) -> dict[str, set[str]]:
+    """What each tool was called with; "" is for the rest of the connections."""
+    seen: dict[str, set[str]] = {}
+    for request in world.gateway_requests:
+        body = request["body"]
+        tool = body["params"]["name"] if body.get("method") == "tools/call" else ""
+        seen.setdefault(tool, set()).add(request["headers"]["authorization"])
+    return seen
+
+
+def test_people_use_the_agents_gateway_keys(ana: httpx.Client, world: World) -> None:
+    both_agents(world)
+    ask(ana, "Everything?")
+    finance, base = "Bearer mcpk_finance", "Bearer mcpk_base"
+    assert credentials(world) == {
+        "": {finance, base},
+        "bq-finance_run_query": {finance},
+        "bq-nordsec-base_run_query": {base},
+    }
+
+
+def test_each_api_key_uses_its_own_gateway_key(visitor: httpx.Client, world: World, monkeypatch: Any) -> None:
+    monkeypatch.setenv("API_KEYS", "evals:key-1,Other:key-2")
+    monkeypatch.setenv("API_GATEWAY_KEYS", "evals:mcpk_evals, other:mcpk_other")
+    both_agents(world)
+    for key, gateway_key in (("key-1", "mcpk_evals"), ("key-2", "mcpk_other")):
+        world.gateway_requests.clear()
+        headers = {"authorization": f"Bearer {key}"}
+        answer = visitor.post("/api/agent", json={"message": "Everything?"}, headers=headers).json()
+        assert answer["status"] == "done"
+        tools = ("", "bq-finance_run_query", "bq-nordsec-base_run_query")
+        assert credentials(world) == {tool: {f"Bearer {gateway_key}"} for tool in tools}
+        assert "mcpk_" not in json.dumps(db.list_turns(answer["conversationId"]))
+
+
+@pytest.mark.parametrize("gateway_keys", ["", "evals:", "other:mcpk_other"])
+@pytest.mark.parametrize("agent", ["finance", "nordsec_base", "apps_data"])
+def test_an_api_key_without_a_gateway_key_has_no_data(
+    visitor: httpx.Client, world: World, monkeypatch: Any, gateway_keys: str, agent: str
+) -> None:
+    monkeypatch.setenv("API_GATEWAY_KEYS", gateway_keys)
+    monkeypatch.setenv("NEXOS_APPS_AGENT_ID", "agent-1")
+    monkeypatch.setenv("NEXOS_AGENT_API_KEY", "agent-key")
+    world.model = lambda messages: [call(agent, task="Numbers?")]
+    answer = visitor.post("/api/agent", json={"message": "Numbers?"}, headers=KEY)
+    assert (answer.status_code, answer.json()["status"]) == (200, "error")
+    assert 'The API key "evals" has no data access configured' in answer.json()["error"]
+    assert world.gateway_requests == []
+    assert len(world.model_requests) == 1  # neither the nexos agent nor the orchestrator again
+    [turn] = db.list_turns(answer.json()["conversationId"])
+    assert {span["status"] for span in turn["spans"] if span["kind"] != "model"} == {"error"}
+
+    world.model = lambda messages: "Hello."  # what needs no agent still works
+    assert visitor.post("/api/agent", json={"message": "Hi"}, headers=KEY).json()["status"] == "done"
 
 
 def test_the_nexos_hosted_agent(ana: httpx.Client, world: World, monkeypatch: Any) -> None:

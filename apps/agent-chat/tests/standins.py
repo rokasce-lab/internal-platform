@@ -86,7 +86,7 @@ async def gateway_moods(request: Request, call_next: Any) -> Response:
         body = json.loads(await request.body() or "{}")
         world.gateway_requests.append({"method": request.method, "headers": dict(request.headers), "body": body})
         if world.gateway_status:
-            return Response("who are you?", world.gateway_status)
+            return Response(f"who are you? {request.headers['authorization']}", world.gateway_status)
         if request.method == "DELETE":
             await asyncio.sleep(world.gateway_goodbye)
     return await call_next(request)
