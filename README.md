@@ -16,10 +16,9 @@ Backend services are Python; only the pages are TypeScript.
 This repo was rebuilt from a redacted source export, not cloned from the original. The export replaced some values with
 `[REDACTED]` and left some files out.
 
-- **Reconstructed** from the surrounding code and tests: the `agent-chat-hash-password` script entry in
-  `apps/agent-chat/pyproject.toml` (`agent_chat.auth:print_app_user`); the build secret read in the `Dockerfile` (the
+- **Reconstructed** from the surrounding code and tests: the build secret read in the `Dockerfile` (the
   `npm_token` secret's file, `/run/secrets/npm_token`); the `credentials: 'same-origin'` option of the fetch in
-  `apps/agent-chat-ui/src/business-context/api.ts`; the test fixtures' secrets, passwords and API keys in
+  `apps/agent-chat-ui/src/business-context/api.ts`; the test fixtures' secrets and API keys in
   `apps/agent-chat/tests` (made-up test strings in the formats the code parses).
 - **Placeholders** for company values not known here: `PLACEHOLDER-GITLAB-PATH` (the GitLab group path of the shared
   build-image component in `.gitlab-ci.yml`, and of this repo above), and an empty `NEXOS_APPS_AGENT_ID` in
@@ -57,6 +56,7 @@ Models: nexos.ai, one model for every agent.
 
 | In `apps/agent-chat/src/agent_chat` | |
 |---|---|
+| `oidc.py`, `auth.py` | sign-in at the OpenID Connect provider; the session cookie and the tool API's keys |
 | `main.py` | the app: sign-in, conversations, traces, the pages' files |
 | `chat.py` | asking a question: the page's stream and the tool API |
 | `runs.py` | chat turns that go on when the request is cut |
@@ -68,7 +68,7 @@ Models: nexos.ai, one model for every agent.
 | `tracer.py`, `db.py` | traces and conversations in SQLite |
 | `business_context.py` | the pass-through to business-context-service |
 
-- **Auth:** sign-in with a user list in `APP_USERS` (also the allowlist). Agents reach the MCP gateway with service accounts, so the gateway audit sees only them; the app's trace is the record of who asked. Per-user identity through mcp-auth OAuth is the next iteration.
+- **Auth:** sign-in at an OpenID Connect provider, which is only configuration (`OIDC_*` in [`.env.example`](apps/agent-chat/.env.example)); then a signed session cookie for 12 hours with the person's verified email and the provider's id for them (`sub`). Only people on `OIDC_ALLOWED_EMAILS` or of `OIDC_ALLOWED_DOMAIN` may sign in, and nobody when neither is set: allow only those who may see what the agents can read. This is checked at every request, so someone taken out of these settings is signed out at their next one. Someone removed only at the provider keeps their session until it ends, up to 12 hours. Agents reach the MCP gateway with service accounts, so the gateway audit sees only them; the app's trace is the record of who asked. Per-user identity through mcp-auth OAuth is the next iteration.
 - **Tracing:** every turn is stored as a span tree (orchestrator, agents, model calls with tokens and latency, MCP tool calls with arguments and results, external agent calls). Step cards show in the chat; `/debug` shows the waterfall and full payloads. People see their own traces, `ADMIN_EMAILS` see all.
 - **Joining traces to the gateway's usage log:** every request to the MCP gateway carries `X-Request-Id`, the id of the span it is made for: a tool call's own span, or the agent's span for the rest of the connection (handshake, tool list). So a usage-log row's `request_id` is a span's `id`. Tool calls and tool lists also carry W3C trace context (`traceparent` in the MCP request's `_meta`): the trace id is the turn's id without dashes, the parent id the first 16 hex digits of the span's. Both are in the span's attributes (`requestId`, `traceparent`).
 - **Tool API:** `POST /api/agent` with `Authorization: Bearer <key from API_KEYS>` and `{ "message": "...", "conversationId": "optional" }` waits up to 10 s. If the run is done it returns `200 { status: "done", answer, runId, conversationId, traceUrl }` (or `status: "error"` with `error`). Otherwise it returns `202 { status: "running", pollUrl, ... }`: `GET` the `pollUrl` with the same key every few seconds until the status changes. This is because a proxy in the vibe environment cuts every request at ~15 s.
@@ -81,8 +81,7 @@ Needs uv (Python 3.14), Node 24 and pnpm 10.17.0.
 
 ```bash
 cd apps/agent-chat
-cp .env.example .env.local   # fill it in; set DATA_DIR=./data
-uv run agent-chat-hash-password you@nordsec.com 'a password'   # paste into APP_USERS
+cp .env.example .env.local   # fill it in; set DATA_DIR=./data, and OIDC_REDIRECT_URL to a localhost address the provider knows
 uv run --env-file .env.local agent-chat   # the API, http://localhost:3000
 uv run pytest
 
@@ -95,6 +94,7 @@ pnpm test && pnpm typecheck
 
 ### Not yet confirmed
 
+- **Sign-in provider:** sign-in is tested against a stand-in only. Check on the first run that the real provider gives `email` and `email_verified`, in the ID token or at its UserInfo endpoint; the log says why a sign-in was refused.
 - **nexos apps-data agent:** [`agents.py`](apps/agent-chat/src/agent_chat/agents.py) calls it on the chat completions endpoint with the agent id as `model` and an agent-scope key in `X-Api-Key`, the same call legal-monitor makes. Not yet tried against the real agent.
 - **Request ids:** that the gateway passes `X-Request-Id` on unchanged to the servers that write the usage log. The tests only check what this server sends.
 - **ToolHive handshake:** the MCP client skips the newer protocol discovery and starts with `initialize`. Check against the gateway on the first run.

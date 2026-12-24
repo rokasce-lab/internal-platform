@@ -1,31 +1,33 @@
-"""Simple auth for the PoC (decision G31): a user list in APP_USERS, a login form and a signed session cookie.
+"""Sessions: who signed in at the provider (oidc.py), in a signed cookie; and the tool API's keys.
 
 The app reaches the MCP gateway with service accounts, not with the person's identity (G32, G34).
 """
 
 import base64
-import hashlib
 import hmac
 import json
 import re
-import secrets
-import sys
 import time
-from dataclasses import dataclass
-from typing import Annotated
+from dataclasses import asdict, dataclass
+from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Request, Response
 
-from . import settings
+from . import oidc, settings
 
 COOKIE = "agent_chat_session"
 MAX_AGE_S = 60 * 60 * 12
+# A sign-in under way: only its own two addresses get this cookie, for as long as signing in at the provider may take.
+ATTEMPT_COOKIE = "agent_chat_sign_in"
+ATTEMPT_PATH = "/api/login"
+ATTEMPT_MAX_AGE_S = 60 * 10
 
 
 @dataclass(frozen=True)
 class User:
     email: str
     is_admin: bool
+    subject: str  # the provider's id for the person (the ID token's `sub`)
 
     def can_see(self, owner: str) -> bool:
         """Who may read a conversation's messages and traces (G22)."""
@@ -40,38 +42,19 @@ def _decode(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
-def _scrypt(password: str, salt: bytes, length: int) -> bytes:
-    return hashlib.scrypt(password.encode(), salt=salt, n=16384, r=8, p=1, dklen=length)
+def _sign(cookie: str, payload: str) -> str:
+    """For one cookie only: what is signed as a sign-in under way is no session."""
+    return _encode(hmac.digest(settings.required("SESSION_SECRET").encode(), f"{cookie}.{payload}".encode(), "sha256"))
 
 
-def password_matches(email: str, password: str) -> bool:
-    """Hash format: scrypt.<salt base64url>.<hash base64url>, no `$`: .env loaders and GitLab CI expand `$name`."""
-    match settings.pairs("APP_USERS").get(email.strip().lower(), "").split("."):
-        case ["scrypt", salt, stored] if salt and stored:
-            expected = _decode(stored)
-            return hmac.compare_digest(_scrypt(password, _decode(salt), len(expected)), expected)
-    return False
-
-
-def print_app_user() -> None:
-    """Prints an APP_USERS entry: uv run agent-chat-hash-password <email> <password>"""
-    if len(sys.argv) != 3:
-        sys.exit("usage: agent-chat-hash-password <email> <password>")
-    salt = secrets.token_bytes(16)
-    print(f"{sys.argv[1].lower()}:scrypt.{_encode(salt)}.{_encode(_scrypt(sys.argv[2], salt, 32))}")
-
-
-def _sign(payload: str) -> str:
-    return _encode(hmac.digest(settings.required("SESSION_SECRET").encode(), payload.encode(), "sha256"))
-
-
-def start_session(request: Request, response: Response, email: str) -> None:
-    session = {"email": email.strip().lower(), "exp": int((time.time() + MAX_AGE_S) * 1000)}
-    payload = _encode(json.dumps(session).encode())
+def _keep(request: Request, response: Response, cookie: str, content: dict[str, Any], max_age: int, path: str) -> None:
+    content = content | {"exp": int((time.time() + max_age) * 1000)}
+    payload = _encode(json.dumps(content).encode())
     response.set_cookie(
-        COOKIE,
-        f"{payload}.{_sign(payload)}",
-        max_age=MAX_AGE_S,
+        cookie,
+        f"{payload}.{_sign(cookie, payload)}",
+        max_age=max_age,
+        path=path,
         httponly=True,
         samesite="lax",
         secure=request.url.hostname
@@ -79,16 +62,40 @@ def start_session(request: Request, response: Response, email: str) -> None:
     )
 
 
+def _kept(request: Request, cookie: str) -> dict[str, Any] | None:
+    payload, _, signature = request.cookies.get(cookie, "").partition(".")
+    if not payload or not hmac.compare_digest(signature.encode(), _sign(cookie, payload).encode()):
+        return None
+    content = json.loads(_decode(payload))
+    return content if content["exp"] >= time.time() * 1000 else None
+
+
+def start_attempt(request: Request, response: Response, attempt: oidc.Attempt, next: str) -> None:
+    _keep(request, response, ATTEMPT_COOKIE, asdict(attempt) | {"next": next}, ATTEMPT_MAX_AGE_S, ATTEMPT_PATH)
+
+
+def current_attempt(request: Request) -> tuple[oidc.Attempt, str] | None:
+    """The sign-in this browser began, and where to go after it."""
+    if not (kept := _kept(request, ATTEMPT_COOKIE)):
+        return None
+    return oidc.Attempt(kept["state"], kept["nonce"], kept["verifier"]), kept["next"]
+
+
+def end_attempt(response: Response) -> None:
+    response.delete_cookie(ATTEMPT_COOKIE, path=ATTEMPT_PATH)
+
+
+def start_session(request: Request, response: Response, person: oidc.Person) -> None:
+    _keep(request, response, COOKIE, {"email": person.email, "sub": person.subject}, MAX_AGE_S, "/")
+
+
 def current_user(request: Request) -> User | None:
-    payload, _, signature = request.cookies.get(COOKIE, "").partition(".")
-    if not payload or not hmac.compare_digest(signature.encode(), _sign(payload).encode()):
+    session = _kept(request, COOKIE)
+    # Taking someone out of OIDC_ALLOWED_EMAILS or OIDC_ALLOWED_DOMAIN ends their session at their next request.
+    if not session or not oidc.allowed(session["email"]):
         return None
-    session = json.loads(_decode(payload))
     email = session["email"]
-    # Removing someone from APP_USERS ends their session at the next request.
-    if session["exp"] < time.time() * 1000 or email not in settings.pairs("APP_USERS"):
-        return None
-    return User(email, email in {admin.lower() for admin in settings.names("ADMIN_EMAILS")})
+    return User(email, email in {admin.lower() for admin in settings.names("ADMIN_EMAILS")}, session["sub"])
 
 
 async def _signed_in(request: Request) -> User:

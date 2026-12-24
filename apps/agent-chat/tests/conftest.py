@@ -1,20 +1,9 @@
-import hashlib
-from base64 import urlsafe_b64encode
 from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
 import pytest
 import standins
-
-# As scripts/hash-password.mjs of the TypeScript server made them: entries in use must keep working.
-HASH = ".".join(
-    ["scrypt"]
-    + [
-        urlsafe_b64encode(part).decode().rstrip("=")
-        for part in (b"salt", hashlib.scrypt(b"a-password", salt=b"salt", n=16384, r=8, p=1, dklen=32))
-    ]
-)
 
 
 @pytest.fixture(scope="session")
@@ -38,11 +27,16 @@ def addresses(ui: Path) -> tuple[str, str]:
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, addresses: tuple[str, str]) -> standins.World:
-    _, outside = addresses
+    here, outside = addresses
     for name, value in {
         "DATA_DIR": str(tmp_path),
         "SESSION_SECRET": "a-secret",
-        "APP_USERS": ",".join(f"{name}@example.com:{HASH}" for name in ("ana", "bo", "root")),
+        "OIDC_ISSUER": f"{outside}/sso",
+        "OIDC_CLIENT_ID": standins.CLIENT[0],
+        "OIDC_CLIENT_SECRET": standins.CLIENT[1],
+        "OIDC_REDIRECT_URL": f"{here}/api/login/callback",
+        "OIDC_ALLOWED_EMAILS": "",
+        "OIDC_ALLOWED_DOMAIN": "example.com",
         "ADMIN_EMAILS": "Root@example.com",
         "API_KEYS": "evals:key-1",
         "APP_URL": "https://platform.test",
@@ -70,8 +64,10 @@ def visitor(world: standins.World, addresses: tuple[str, str]) -> Iterator[httpx
 
 
 def sign_in(client: httpx.Client, email: str = "ana@example.com") -> httpx.Client:
-    answer = client.post("/api/login", json={"email": email, "password": "a-password"})
-    assert answer.status_code == 200, answer.text
+    """As a browser does it: to the provider, back with a code, and on to the chat."""
+    standins.world.person = email
+    answer = client.get("/api/login", follow_redirects=True)
+    assert (answer.status_code, answer.url.path, answer.url.query) == (200, "/", b""), answer.url
     return client
 
 
