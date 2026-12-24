@@ -24,10 +24,11 @@ is used instead of the file's. It has no secrets. Admins can read it, and so can
 get no other admin right: put reviewers there. The fields, and what the list can't tell, are in
 [agents.md](agents.md#the-inventory).
 
-`GET /api/workflows`, for the same people, lists every registered workflow: its version and steps, who may start it,
-and the service identity that its runs run as, with the variable its key is in. A workflow without one runs as whoever
-starts it. This list has no secrets either. Check it against the accounts that the gateway's owners issued: one for
-each workflow with a service identity, granted only that workflow's tools.
+`GET /api/workflows`, for the same people, lists every registered workflow: its version and steps, who may start it
+(the people's emails for admins only, how many there are for the others), and the service identity that its runs run
+as, with the variable its key is in. A workflow without one runs as whoever starts it. This list has no secrets either.
+Check it against the accounts that the gateway's owners issued: one for each workflow with a service
+identity, granted only that workflow's tools.
 
 ## What the design trusts
 

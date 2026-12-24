@@ -26,8 +26,8 @@ async def list_agents() -> list[dict[str, Any]]:
 
 
 @router.get("/api/workflows", dependencies=[Depends(_inventory_reader)])
-async def list_workflows() -> list[dict[str, Any]]:
-    return inventory.workflows()
+async def list_workflows(user: auth.SignedIn) -> list[dict[str, Any]]:
+    return inventory.workflows(with_people=user.is_admin)
 
 
 class PromptChange(BaseModel):

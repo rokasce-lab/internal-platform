@@ -115,7 +115,7 @@ workflow is, and what a service identity is, is in [runs and workflows](architec
 | `name`, `version` | as the workflow was registered |
 | `steps` | the names of its steps, in order |
 | `serviceIdentity` | what every run of it runs as: the service identity's `name`, and the `variable` its gateway key is in. `null` without one: a run then runs as whoever started it |
-| `mayStart` | who may start it: `admins` is always `true`, `people` has the emails it names and `apiKeys` the names of the API keys it names |
+| `mayStart` | who may start it: `admins` is always `true`, `peopleCount` is how many people it names and `apiKeys` the names of the API keys it names. For admins only, `people` has those people's emails |
 
 It has names of variables, never values. It doesn't say which tools the gateway grants a service identity: that is set
 at the gateway.

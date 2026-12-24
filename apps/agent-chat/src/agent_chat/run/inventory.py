@@ -78,12 +78,14 @@ def _credential(agent: Agent, entry_point: EntryPoint) -> dict[str, str | None]:
     return {"mode": "service-key", "variable": agent.gateway.key_env}
 
 
-def workflows() -> list[dict[str, Any]]:
-    """Every registered workflow, in the order of their names."""
-    return [_workflow(workflow) for workflow in runner.registered()]
+def workflows(with_people: bool) -> list[dict[str, Any]]:
+    """Every registered workflow, in the order of their names. The emails of the people who may start one only
+    `with_people` (for admins): anyone else gets how many there are."""
+    return [_workflow(workflow, with_people) for workflow in runner.registered()]
 
 
-def _workflow(workflow: runner.Workflow) -> dict[str, Any]:
+def _workflow(workflow: runner.Workflow, with_people: bool) -> dict[str, Any]:
+    people = sorted({email.lower() for email in workflow.allowed_people})
     service = workflow.service_identity
     return {
         "name": workflow.name,
@@ -93,7 +95,8 @@ def _workflow(workflow: runner.Workflow) -> dict[str, Any]:
         "serviceIdentity": {"name": service.name, "variable": service.key_env} if service else None,
         "mayStart": {
             "admins": True,  # any of them, any workflow
-            "people": sorted(email.lower() for email in workflow.allowed_people),
+            "peopleCount": len(people),
             "apiKeys": sorted(workflow.allowed_api_keys),
-        },
+        }
+        | ({"people": people} if with_people else {}),
     }

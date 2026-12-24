@@ -358,27 +358,29 @@ def create_workflow_run(
     Each of the two is a kind, a name and a person's id at the provider. Without `runs_as`, the run runs as its
     starter. `context` is the settings the run is given, as JSON: `[{name, version, values}]`."""
     runs_as = runs_as or started_by
-    kind, who, _ = runs_as
+    starter = started_by[:2]
     key = idempotency_key
-    if key is not None and runs_as[:2] != started_by[:2]:
-        # The table keeps keys apart by what a run runs as, from when that was its starter, and SQLite can't change a
-        # table's constraint. Every starter of a workflow with a service identity has that one, so their keys are kept
-        # apart here: with the starter in what is stored.
-        key = json.dumps([*started_by[:2], key])
-    added = _run(
+    if key is not None:
+        wrapped = json.dumps([*starter, key])
+        for found in _run(
+            """SELECT id FROM runs WHERE kind = 'workflow' AND name = ? AND started_by_kind = ? AND started_by = ?
+                 AND idempotency_key IN (?, ?) ORDER BY created_at, id LIMIT 1""",
+            *(name, *starter, key, wrapped),
+        ):
+            return found["id"], False
+        if runs_as[:2] != starter:
+            # The table keeps keys apart by what a run runs as, from when that was its starter, and SQLite can't change
+            # a table's constraint. Every starter of a workflow with a service identity has that one, so their keys are
+            # kept apart here: with the starter in what is stored.
+            key = wrapped
+    id = str(uuid4())
+    _run(
         """INSERT INTO runs (id, kind, name, version, trigger, runs_as_kind, runs_as, runs_as_subject, started_by_kind,
              started_by, started_by_subject, parameters, context, idempotency_key, status, created_at)
-           VALUES (?, 'workflow', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
-           ON CONFLICT (name, runs_as_kind, runs_as, idempotency_key) DO NOTHING RETURNING id""",
-        *(str(uuid4()), name, version, trigger, *runs_as, *started_by, parameters, context, key, now()),
+           VALUES (?, 'workflow', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)""",
+        *(id, name, version, trigger, *runs_as, *started_by, parameters, context, key, now()),
     )
-    if added:
-        return added[0]["id"], True
-    [found] = _run(
-        "SELECT id FROM runs WHERE name = ? AND runs_as_kind = ? AND runs_as = ? AND idempotency_key = ?",
-        *(name, kind, who, key),
-    )
-    return found["id"], False
+    return id, True
 
 
 def start_run(id: str) -> None:

@@ -135,6 +135,31 @@ def test_each_starter_has_its_own_idempotency_keys(visitor: httpx.Client, unatte
     }
 
 
+
+@pytest.mark.parametrize("gains", [True, False])
+def test_an_idempotency_key_holds_when_the_workflow_gains_or_loses_a_service_identity(
+    visitor: httpx.Client, monkeypatch: pytest.MonkeyPatch, gains: bool
+) -> None:
+    """The same caller's retry gets the run it started, whatever the deploy in between changed."""
+    monkeypatch.setenv(ERRAND_SERVICE.key_env, ERRAND_KEY)
+    attended = replace(ERRAND, allowed_api_keys=("evals",))
+    unattended = replace(attended, service_identity=ERRAND_SERVICE)
+    before, after = (attended, unattended) if gains else (unattended, attended)
+
+    def start(key: str = "2026-12-24") -> tuple[int, str]:
+        answer = visitor.post(ERRANDS, json={"idempotencyKey": key}, headers=KEY)
+        wait_for(lambda: over(answer.json()["runId"]))
+        return answer.status_code, answer.json()["runId"]
+
+    register(monkeypatch, before)
+    status, first = start()
+    assert status == 202
+    register(monkeypatch, after)
+    assert start() == (200, first)
+    assert start("2026-12-25")[0] == 202
+    assert len(db.list_runs(kind="workflow")) == 2
+
+
 # The gateway key
 
 
@@ -435,22 +460,34 @@ def test_the_inventory_lists_the_workflows(
         "version": "1",
         "steps": ["fetch", "send", "report"],
         "serviceIdentity": {"name": "errand-runner", "variable": "ERRAND_GATEWAY_KEY"},
-        "mayStart": {"admins": True, "people": ["ana@example.com"], "apiKeys": ["evals", "other"]},
+        "mayStart": {"admins": True, "peopleCount": 1, "apiKeys": ["evals", "other"], "people": ["ana@example.com"]},
     }
     assert listed["greeting"] == {
         "name": "greeting",
         "version": "1",
         "steps": ["greet"],
         "serviceIdentity": None,
-        "mayStart": {"admins": True, "people": [], "apiKeys": []},
+        "mayStart": {"admins": True, "peopleCount": 0, "apiKeys": [], "people": []},
     }
     assert listed["word-count"]["mayStart"] == {
         "admins": True,
-        "people": ["ana@example.com", "bo@example.com"],
+        "peopleCount": 2,
         "apiKeys": ["evals", "other"],
+        "people": ["ana@example.com", "bo@example.com"],
     }
     for secret in ("mcpk_", "key-1", "key-2"):
         assert secret not in answer.text
+
+
+def test_an_inventory_reader_sees_how_many_people_may_start_a_workflow_not_who(
+    visitor: httpx.Client, unattended: Workflow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INVENTORY_READERS", "sam@example.com")
+    answer = sign_in(visitor, "sam@example.com").get("/api/workflows")
+    listed = {workflow["name"]: workflow for workflow in answer.json()}
+    assert listed["errand"]["serviceIdentity"] == {"name": "errand-runner", "variable": "ERRAND_GATEWAY_KEY"}
+    assert listed["errand"]["mayStart"] == {"admins": True, "peopleCount": 1, "apiKeys": ["evals", "other"]}
+    assert "ana@example.com" not in answer.text
 
 
 def test_who_reads_the_list_of_workflows(visitor: httpx.Client, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -560,11 +597,12 @@ def test_the_runs_of_an_earlier_version_are_kept_and_say_who_started_them(
         return run["id"], new
 
     async def scenario() -> None:
-        # The table still has its old rule about keys: starters of the same service identity are kept apart.
-        mine, new = await start(EVALS, "monday")
-        theirs, also_new = await start(StartedBy("api_key", "other"), "monday")
-        assert (new, also_new, len({"r1", mine, theirs})) == (True, True, 3)
-        assert await start(EVALS, "monday") == (mine, False)
+        # The table still has its old rule about keys: starters of the same service identity are kept apart. A key
+        # from before gives its run though the workflow runs as a service identity by now.
+        assert await start(EVALS, "monday") == ("r1", False)
+        theirs, new = await start(StartedBy("api_key", "other"), "monday")
+        assert (new, theirs != "r1") == (True, True)
+        assert await start(StartedBy("api_key", "other"), "monday") == (theirs, False)
 
     asyncio.run(scenario())
     # A key from before still gives its run, to a workflow that runs as its starter.
