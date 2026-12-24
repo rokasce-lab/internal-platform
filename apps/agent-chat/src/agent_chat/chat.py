@@ -65,7 +65,7 @@ async def chat(body: Question, user: auth.SignedIn) -> StreamingResponse:
         # The turn's id links the message to its trace in the debug panel.
         emit({"type": "start", "messageId": answer.message["id"], "messageMetadata": {"turnId": run.tracer.turn_id}})
         try:
-            await run_turn(run.tracer, messages, emit)
+            await run_turn(run.tracer, messages, user, emit)
             emit({"type": "finish"})
         except asyncio.CancelledError:
             emit({"type": "abort"})
@@ -118,7 +118,9 @@ async def agent(request: Request) -> JSONResponse:
       202 { "status": "running", "pollUrl": "...", runId, conversationId, traceUrl }
 
     On 202, GET pollUrl (same key) every few seconds until the status isn't "running"; it answers in the same shapes.
-    Each call is traced like a chat turn, under owner "api:<key name>"; the run id is the trace's turn id.
+    Each call is traced like a chat turn, under owner "api:<key name>"; the run id is the trace's turn id. Its agents call
+    the MCP gateway with the API key's own gateway key (API_GATEWAY_KEYS). Without one, a run that needs an agent ends
+    with an error.
     """
     caller = auth.api_caller(request)
     if not caller:
@@ -133,7 +135,7 @@ async def agent(request: Request) -> JSONResponse:
         return JSONResponse({"error": '"message" is required'}, 400)
     question = question.strip()
 
-    owner = f"api:{caller}"
+    owner = caller.owner
     asked = fields.get("conversationId")
     id = asked if isinstance(asked, str) and asked else str(uuid4())
     conversation = db.get_conversation(id)
@@ -147,7 +149,7 @@ async def agent(request: Request) -> JSONResponse:
 
     async def turn() -> None:
         try:
-            text = await run_turn(tracer, messages)
+            text = await run_turn(tracer, messages, caller)
         except Exception:
             return  # the trace has the error, and _outcome reads it there
         answer = Answer()
@@ -164,7 +166,7 @@ async def agent_run(id: str, request: Request) -> JSONResponse:
     caller = auth.api_caller(request)
     if not caller:
         return JSONResponse({"error": "invalid or missing API key"}, 401)
-    return _outcome(id, f"api:{caller}")
+    return _outcome(id, caller.owner)
 
 
 def _outcome(run_id: str, owner: str) -> JSONResponse:

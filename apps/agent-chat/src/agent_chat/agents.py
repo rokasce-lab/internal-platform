@@ -18,9 +18,9 @@ from mcp import Client
 from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 from mcp.types import RequestParamsMeta
 
-from . import prompts, settings
+from . import auth, prompts, settings
 from .definitions import DOMAIN_AGENTS, EXTERNAL_AGENTS, DomainAgent, ExternalAgent
-from .loop import Result, Tool, run_agent
+from .loop import NoDataAccess, Result, Tool, run_agent
 from .messages import Answer, Chunk, Emit, for_model
 from .tracer import Span, Tracer
 
@@ -60,7 +60,25 @@ async def _say_status(response: httpx2.Response) -> None:
     """The MCP client's own errors leave the status out, and a wrong key would look like an outage."""
     if response.status_code in (401, 403) or response.status_code >= 500:
         await response.aread()
-        raise RuntimeError(f"MCP gateway: HTTP {response.status_code}: {response.text[:500]}")
+        # The error goes to the trace and the model, and an error page may repeat the credential.
+        said = response.text
+        if credential := response.request.headers.get("Authorization", "").removeprefix("Bearer "):
+            said = said.replace(credential, "[credential]")
+        raise RuntimeError(f"MCP gateway: HTTP {response.status_code}: {said[:500]}")
+
+
+type Asker = auth.User | auth.ApiCaller
+
+
+def _gateway_key(asker: Asker, agent: DomainAgent) -> str:
+    """What the agent shows the MCP gateway, by who is asking: a program its own service account, never the agent's."""
+    if isinstance(asker, auth.ApiCaller):
+        if key := settings.pairs("API_GATEWAY_KEYS").get(asker.name):
+            return key
+        raise NoDataAccess(f'The API key "{asker.name}" has no data access configured (API_GATEWAY_KEYS).')
+    if key := settings.optional(agent.key_variable):
+        return key
+    raise RuntimeError(f"No MCP gateway service account is configured for the {agent.label}.")
 
 
 REQUEST_ID = "X-Request-Id"
@@ -82,15 +100,13 @@ def _trace_context(tracer: Tracer, span: Span) -> RequestParamsMeta:
 
 
 @asynccontextmanager
-async def _gateway(agent: DomainAgent, tracer: Tracer, agent_span: Span) -> AsyncGenerator[list[Tool]]:
+async def _gateway(agent: DomainAgent, asker: Asker, tracer: Tracer, agent_span: Span) -> AsyncGenerator[list[Tool]]:
     """The gateway tools this agent may use, while the connection is open.
 
     Every request carries the id of the span it is made for, which joins the trace to the gateway's usage log: a tool
     call its own span's, the rest (handshake, tool list, goodbye) the agent's.
     """
-    key = settings.optional(agent.key_variable)
-    if not key:
-        raise RuntimeError(f"No MCP gateway service account is configured for the {agent.label}.")
+    key = _gateway_key(asker, agent)
     url = settings.optional("MCP_GATEWAY_URL", "https://mcp.internal.example/mcp")
     prefix = settings.optional(agent.prefix_variable, agent.default_prefix)
     http = create_mcp_http_client(headers={"Authorization": f"Bearer {key}", REQUEST_ID: agent_span.id})
@@ -128,7 +144,7 @@ def _tool_text(result: dict[str, Any]) -> str:
     return "\n".join(texts) or "The tool returned no text."
 
 
-def _domain_tool(agent: DomainAgent, version: prompts.Version, tracer: Tracer) -> Tool:
+def _domain_tool(agent: DomainAgent, version: prompts.Version, asker: Asker, tracer: Tracer) -> Tool:
     async def run(arguments: dict[str, Any], tool_span: Span, progress: Callable[[Any], None]) -> dict[str, Any]:
         task, started, shown = _task(arguments), time.monotonic(), 0.0
         answer = Answer()
@@ -152,8 +168,12 @@ def _domain_tool(agent: DomainAgent, version: prompts.Version, tracer: Tracer) -
                 progress(state("running"))
 
         with tracer.span("agent", agent.id, tool_span.id, {"task": task}, promptVersion=version) as span:
-            async with _gateway(agent, tracer, span) as tools:
+            async with _gateway(agent, asker, tracer, span) as tools:
                 span.attrs["gatewayTools"] = [tool.name for tool in tools]
+                if not tools:
+                    raise RuntimeError(
+                        f"Whoever asked has no access to the {agent.label}: the MCP gateway offers none of its tools."
+                    )
                 history = [{"role": "user", "content": task}]
                 result = await run_agent(tracer, span.id, agent.instructions, history, tools, DOMAIN_MAX_STEPS, emit)
             span.output = result.text
@@ -219,7 +239,9 @@ Charts are not rendered there: never write ```chart blocks, whatever the formatt
 above say. Use plain GitHub-flavoured Markdown, with tables for several numbers."""
 
 
-async def run_turn(tracer: Tracer, messages: list[dict[str, Any]], emit: Emit = lambda chunk: None) -> str:
+async def run_turn(
+    tracer: Tracer, messages: list[dict[str, Any]], asker: Asker, emit: Emit = lambda chunk: None
+) -> str:
     """Answers the last message with the orchestrator and records how the turn ended."""
     try:
         current = prompts.current()  # as admins last saved them, read once for the whole turn
@@ -227,12 +249,11 @@ async def run_turn(tracer: Tracer, messages: list[dict[str, Any]], emit: Emit = 
         for agent in DOMAIN_AGENTS:
             description, instructions = current[f"{agent.id}.description"], current[f"{agent.id}.instructions"]
             edited = replace(agent, description=description.text, instructions=instructions.text)
-            tools.append(_domain_tool(edited, instructions.version, tracer))
+            tools.append(_domain_tool(edited, instructions.version, asker, tracer))
         for agent in EXTERNAL_AGENTS:
-            if agent.agent_id:
-                tools.append(
-                    _external_tool(replace(agent, description=current[f"{agent.id}.description"].text), tracer)
-                )
+            if agent.agent_id and isinstance(asker, auth.User):
+                edited = replace(agent, description=current[f"{agent.id}.description"].text)
+                tools.append(_external_tool(edited, tracer))
 
         roster = "\n".join(f"- {tool.name}: {tool.description}" for tool in tools)
         instructions = prompts.with_agents(current["orchestrator.instructions"].text, roster)

@@ -78,7 +78,7 @@ class DomainAgent:
     """Shown to the orchestrator so it can route."""
     instructions: str
     key_variable: str
-    """The variable with its service account key for the MCP gateway (G32)."""
+    """The variable with its service account key for the MCP gateway (G32), for people's turns."""
     prefix_variable: str
     default_prefix: str
     """Only gateway tools whose names start with the prefix are given to the agent."""
@@ -115,7 +115,8 @@ DOMAIN_AGENTS = [
 @dataclass(frozen=True)
 class ExternalAgent:
     """An agent hosted outside this app and called over HTTP (G6). It reaches the MCP gateway under its own nexos
-    identity (identity gap accepted, G14); who asked is recorded in this app's trace."""
+    identity (identity gap accepted for people's turns, G14); who asked is recorded in this app's trace. Turns from the
+    tool API don't get it: it can't carry the calling program's identity."""
 
     id: str
     label: str

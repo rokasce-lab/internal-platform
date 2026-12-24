@@ -18,6 +18,10 @@ from .messages import Emit, assistant, clean
 from .tracer import Span, Tracer, error_text
 
 
+class NoDataAccess(Exception):
+    """Whoever asked may not use the agents. Ends the turn: the model could only guess at an answer."""
+
+
 @dataclass
 class Tool:
     name: str
@@ -75,6 +79,8 @@ async def run_agent(
                 span.output = await tool.run(arguments, span, lambda output: show(output, preliminary=True))
             show(span.output)
             content = tool.output_text(span.output)
+        except NoDataAccess:
+            raise
         except Exception as error:  # the model reads what went wrong and decides what to do
             content = error_text(error)
             emit({"type": "tool-output-error", "toolCallId": id, "errorText": content})
