@@ -24,9 +24,9 @@ Nobody asks as the third kind of identity. It is only what a workflow's runs run
 | Person, through the apps data agent | either | whatever nexos.ai sends; the platform isn't involved | the hosted agent's own nexos.ai identity |
 | Workflow run with a service identity | either | the service identity's key, from the variable its workflow names | the workflow's service account, whoever started the run |
 
-The mode is `MCP_GATEWAY_CREDENTIAL`. In every case the platform's own trace records who asked. The last row is what
-the platform chooses for such a run: a workflow's steps have no gateway tool call yet
-([key per workflow](#key-per-workflow)).
+The mode is `MCP_GATEWAY_CREDENTIAL`. The platform's own trace of a chat turn records who asked, and a workflow
+run's record who started it. The last row is what the platform chooses for such a run: a workflow's steps have no
+gateway tool call yet ([key per workflow](#key-per-workflow)).
 
 ## Signing in
 

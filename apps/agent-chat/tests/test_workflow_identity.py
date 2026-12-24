@@ -135,7 +135,6 @@ def test_each_starter_has_its_own_idempotency_keys(visitor: httpx.Client, unatte
     }
 
 
-
 @pytest.mark.parametrize("gains", [True, False])
 def test_an_idempotency_key_holds_when_the_workflow_gains_or_loses_a_service_identity(
     visitor: httpx.Client, monkeypatch: pytest.MonkeyPatch, gains: bool

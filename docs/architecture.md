@@ -454,7 +454,9 @@ doesn't know runs that run as a service identity: it fails an unfinished one ins
 
 The table still keeps idempotency keys apart by `runs_as*`, from when that was the starter, as SQLite can't change a
 table's constraint without the table being rebuilt. Every starter of a workflow with a service identity has the same
-`runs_as`, so for those runs `idempotency_key` has the starter in it: `["api_key", "evals", "monday"]`.
+`runs_as`, so for those runs `idempotency_key` has the starter in it: `["api_key", "evals", "monday"]`. A repeated
+request is looked up by who started the run, under both forms of the key. So it also finds a run from before the
+workflow gained or lost its service identity.
 
 ```mermaid
 erDiagram
