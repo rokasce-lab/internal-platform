@@ -80,7 +80,7 @@ The server must be able to reach the provider. Each request to it has 3 seconds 
 |---|---|---|---|---|
 | `NEXOS_API_URL` | the nexos.ai API's address | `https://api.nexos.ai/v1` | no | `https://api.nexos.ai/v1` |
 | `NEXOS_API_KEY` | the key for model calls | required | **yes** | from nexos.ai |
-| `NEXOS_MODEL_ID` | the model of the orchestrator, and of every agent whose file doesn't name another | required | no | a model id from nexos.ai |
+| `NEXOS_MODEL_ID` | the model of the orchestrator, of every agent whose file doesn't name another, and of a workflow step's model call that names no other | required | no | a model id from nexos.ai |
 
 ## MCP gateway
 

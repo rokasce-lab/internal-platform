@@ -473,8 +473,8 @@ erDiagram
 ```
 
 Times are milliseconds since 1970 (UTC). Deleting a conversation deletes its turns, their spans and their runs. Deleting
-a workflow run deletes its steps and their items. `parent_id` is not a declared foreign key. `prompt_versions` has no link in the schema
-either: a trace names the versions in its attributes.
+a workflow run deletes its steps and their items. `parent_id` is not a declared foreign key. `prompt_versions` has no
+link in the schema either: a trace names the versions in its attributes.
 
 ## Limits of the current deployment
 

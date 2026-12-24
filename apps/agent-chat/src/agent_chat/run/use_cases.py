@@ -12,7 +12,7 @@ from ..core import settings
 
 def load() -> list[str]:
     """Imports every use case, in the order of their names, and returns the names of their packages: the folder's name,
-    then the use case's (`use_cases.lead_generation`). A folder without `__init__.py` isn't a use case, and no folder
+    then the use case's (`use_cases.partnerships_news`). A folder without `__init__.py` isn't a use case, and no folder
     means no use cases."""
     folder = settings.use_cases_dir().resolve()
     if not folder.is_dir():

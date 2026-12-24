@@ -176,8 +176,15 @@ def test_a_program_starts_a_run_and_reads_its_events(visitor: httpx.Client, worl
             },
         ],
         "not_searched": [],
-        "counts": {"collected": 8, "duplicates": 2, "off_topic": 2, "unclassified": 1, "low_score": 1, "kept": 2,
-                   "not_searched": 0},  # fmt: skip
+        "counts": {
+            "collected": 8,
+            "duplicates": 2,
+            "off_topic": 2,
+            "unclassified": 1,
+            "low_score": 1,
+            "kept": 2,
+            "not_searched": 0,
+        },
     }
     # Every model call went through the platform's client: its model and its key, and the tokens are the run's.
     assert {(request["model"], request["headers"]["authorization"]) for request in world.model_requests} == {

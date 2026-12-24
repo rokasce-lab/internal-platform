@@ -34,11 +34,9 @@ Good to know:
 
 - **Dedup is per company.** The same article found for two companies stays twice, because whether it is about a company
   is asked for each.
-- **The event types are one list**, in [`event_types.yaml`](event_types.yaml): `partnership`, `customer_benefit`,
-  `card_plan`, `merger_acquisition`, `market_expansion`, `leadership_change`, `security_incident`,
-  `lost_partner_change`, `reputation_risk` and `other`. The model is shown the list with each description, and a reply
-  with any other type is not accepted. `lost_partner_change` is offered and accepted only for a company with the status
-  `lost_partner`. Change the list there, and nowhere else.
+- **The event types are one list**, in [`event_types.yaml`](event_types.yaml). The model is shown the list with each
+  description, and a reply with any other type is not accepted. `lost_partner_change` is offered and accepted only for a
+  company with the status `lost_partner`. Change the list there, and nowhere else.
 - **A reply that can't be read gets one more try**, and so does a request that is refused with an HTTP 400 or 422,
   as a content filter does. The model is told what was wrong with its reply, or just asked again if it said
   nothing. If the second try is no better, the run goes on, however few articles or companies it has: an article is
@@ -117,8 +115,9 @@ The run's result is what its last step, `deliver`, stored. This is the contract 
 | `counts.kept` | the number of `events` |
 | `counts.not_searched` | the number of companies in `not_searched` |
 
-`collected` is the sum of `duplicates`, `off_topic`, `unclassified`, `low_score` and `kept`. The earlier steps' outputs are in the run too, for finding out why an article
-was dropped; they are not part of the contract and may change with the workflow's version.
+`collected` is the sum of `duplicates`, `off_topic`, `unclassified`, `low_score` and `kept`. The earlier steps'
+outputs are in the run too, for finding out why an article was dropped; they are not part of the contract and may change
+with the workflow's version.
 
 ## Reading the results from another app
 
