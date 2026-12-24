@@ -91,7 +91,7 @@ flowchart TB
   uc --> gw
 ```
 
-An arrow means "imports". A dotted one is allowed and not used yet. Left out to keep it readable: every layer may
+An arrow means "imports". Left out to keep it readable: every layer may
 import `core`, `entrypoints` may import every layer below it, and `main.py` may import them all. Nothing imports
 upwards: `core` imports no layer, and only `main.py` imports `entrypoints`.
 
@@ -395,8 +395,9 @@ stateDiagram-v2
     not granted the tool: another attempt would be refused too.
   - *Written once:* every call carries an idempotency key as `idempotencyKey` in the MCP request's `_meta`, the same
     in every attempt and after a restart: inside `context.once`, the item's (the step's key and the item's name);
-    else the step's. The contract: a connector that writes refuses a second call to the same tool with the same key, so
-    a step that writes more than once makes each write inside `context.once`.
+    else the step's. The contract: a connector that writes does not write again when a call to the same tool comes with
+    a key it has seen, and answers it with the first call's result, so a retried write succeeds without being repeated.
+    A step that writes more than once makes each write inside `context.once`.
   - *When it fails:* a tool that says it failed raises `ToolError` from `agent_chat.gateways`, which the step may catch
     and go on. Whether the failure is about one item or about the whole service is the step's to say. Any other error,
     such as a gateway that is down, is raised as the client raises it. Left alone, each fails the attempt, which is

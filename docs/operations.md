@@ -114,8 +114,8 @@ Everything was tested against stand-ins only. Go through this in a test environm
 - [ ] The gateway accepts a session per tool call, and the calls of a whole run stay under its limit per key.
 - [ ] A tool that the service account isn't offered fails the step at once, without another attempt, with a message
   that says so.
-- [ ] A connector that writes refuses a second call to the same tool with the same `idempotencyKey` in the request's
-  `_meta`, and accepts calls with other keys: see "Written once" under
+- [ ] A connector that writes doesn't write again for a second call to the same tool with the same `idempotencyKey`
+  in the request's `_meta`, answers it with the first call's result, and writes for calls with other keys: see "Written once" under
   [the workflow runner](architecture.md#the-workflow-runner).
 - [ ] `GET /api/runs/<id>?trace=true`, as an admin, shows the call, and its span's id is the usage log's `request_id`.
 

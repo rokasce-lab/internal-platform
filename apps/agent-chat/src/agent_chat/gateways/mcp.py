@@ -158,7 +158,7 @@ async def call_tool(runs_as: RunsAs, name: str, arguments: dict[str, Any], idemp
     Each call has a connection of its own: a step may call tools from several tasks at once, and the MCP client must
     be left by the task that entered it. So every request of the call, handshake and goodbye included, carries the id
     of the call's span, and the call itself the span's trace context, as an agent's tool call does. The call's `_meta`
-    also has `idempotencyKey`, the same in every attempt, so that a connector can refuse to repeat a write.
+    also has `idempotencyKey`, the same in every attempt, so that a connector does not repeat a write.
 
     NotGranted, before the call, when the tools listed for the identity don't include this one, and when the gateway
     refuses the identity (403). ToolError when the tool says that it failed. Anything else that goes wrong is raised

@@ -196,8 +196,8 @@ def test_a_tool_that_the_identity_is_not_offered_ends_the_step_at_once(world: Wo
 
 
 def test_every_call_of_a_step_carries_its_idempotency_key(world: World) -> None:
-    """The same key in every attempt at the step, so that a connector can refuse a write it has done; another step's
-    differs."""
+    """The same key in every attempt at the step, so that a connector does not repeat a write it has done; another
+    step's differs."""
 
     async def fetch(context: StepContext) -> Any:
         found = await context.call_tool("crm_lookup", {"customer": "acme"})
@@ -214,8 +214,8 @@ def test_every_call_of_a_step_carries_its_idempotency_key(world: World) -> None:
 
 
 def test_each_item_of_a_step_sends_its_own_idempotency_key(world: World) -> None:
-    """A connector refuses a second write with the same key: two items' writes in one step must not share one, and an
-    item tried again must send the key it was first sent with."""
+    """A connector does not write again for a key it has seen: two items' writes in one step must not share one, and
+    an item tried again must send the key it was first sent with."""
 
     async def fetch(context: StepContext) -> Any:
         async def look_up(customer: str) -> Any:
