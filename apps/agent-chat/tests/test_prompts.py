@@ -87,34 +87,24 @@ def test_a_turn_uses_the_saved_prompts_and_its_trace_says_which(root: httpx.Clie
     assert spans["finance"]["attrs"]["promptVersion"] == 3
 
 
-def test_the_default_prompts_read_the_context_as_files(ana: httpx.Client, world: World) -> None:
-    for agent in ("finance", "nordsec_base"):
-        text = prompts.EDITABLE[f"{agent}.instructions"].defaultText
-        for wanted in ("bash tool", "`cat README.md`", "cut off", "never round", "the SQL you ran"):
-            assert wanted in text
-    for prompt in prompts.EDITABLE.values():
-        for removed in ("list_domains", "get_domain_context", "search_context", "load_sql_example"):
-            assert removed not in prompt.defaultText
-
-    # An agent that does as the prompt says finds the tool and the end of the file.
-    steps = iter(
-        [
-            [call("finance", task="Revenue?")],
-            [call("bq-finance_bash", command="cat README.md")],
-            [call("bq-finance_bash", command="tail -c +201 README.md")],
-            [call("bq-finance_run_query", sql="SELECT 1 FROM billings")],
-            "42, from SELECT 1 FROM billings",
-            "42",
-        ]
-    )
-    world.model = lambda messages: next(steps)
+@pytest.mark.parametrize(
+    ("agent", "own_tool"), [("finance", "bq-finance_run_query"), ("nordsec_base", "bq-nordsec-base_run_query")]
+)
+def test_a_domain_agent_is_sent_to_the_context_files(
+    ana: httpx.Client, world: World, agent: str, own_tool: str
+) -> None:
+    replies = iter([[call(agent, task="Revenue?")], "42", "42"])
+    world.model = lambda messages: next(replies)
     ask(ana, "Revenue?")
-    finance = world.model_requests[4]["messages"]
-    assert finance[0]["content"] == prompts.EDITABLE["finance.instructions"].defaultText
-    first, rest, rows = (message["content"] for message in finance if message["role"] == "tool")
-    assert "output cut" in first and "billings" not in first
-    assert "Revenue is in the table billings." in rest
-    assert rows == "revenue: 42"
+
+    request = world.model_requests[1]
+    assert [tool["function"]["name"] for tool in request["tools"]] == [own_tool]
+    system = request["messages"][0]
+    assert system["role"] == "system"
+    # The data backend serves the context as files, starting at README.md, and no longer has the four tools.
+    assert "`cat README.md`" in system["content"]
+    removed = ("list_domains", "get_domain_context", "search_context", "load_sql_example")
+    assert [name for name in removed if name in system["content"]] == []
 
 
 def test_a_new_default_leaves_edited_prompts_alone(root: httpx.Client, monkeypatch: pytest.MonkeyPatch) -> None:
