@@ -42,7 +42,7 @@ async function call<T>(method: string, path: string, body?: Uint8Array<ArrayBuff
   const response = await fetch(`${API}${path}`, {
     method,
     headers,
-    credentials: '[REDACTED]',
+    credentials: 'same-origin',
     body: archive || !body ? body : JSON.stringify(body),
   });
   if (response.status === 401) throw new SignedOut();

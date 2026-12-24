@@ -11,9 +11,29 @@ Decisions behind the PoC are in the AI adoption repo, agentic stream decision lo
 
 Backend services are Python; only the pages are TypeScript.
 
+## Rebuilt from an export
+
+This repo was rebuilt from a redacted source export, not cloned from the original. The export replaced some values with
+`[REDACTED]` and left some files out.
+
+- **Reconstructed** from the surrounding code and tests: the `agent-chat-hash-password` script entry in
+  `apps/agent-chat/pyproject.toml` (`agent_chat.auth:print_app_user`); the build secret read in the `Dockerfile` (the
+  `npm_token` secret's file, `/run/secrets/npm_token`); the `credentials: 'same-origin'` option of the fetch in
+  `apps/agent-chat-ui/src/business-context/api.ts`; the test fixtures' secrets, passwords and API keys in
+  `apps/agent-chat/tests` (made-up test strings in the formats the code parses).
+- **Placeholders** for company values not known here: `PLACEHOLDER-GITLAB-PATH` (the GitLab group path of the shared
+  build-image component in `.gitlab-ci.yml`, and of this repo above), and an empty `NEXOS_APPS_AGENT_ID` in
+  `apps/agent-chat/.env.example`.
+- **To restore from the original repo:** `apps/agent-chat/uv.lock` and `apps/agent-chat-ui/pnpm-lock.yaml` (the
+  lockfiles; the `Dockerfile` needs both), `apps/agent-chat-ui/.npmrc` (the private registry's config, which the pages'
+  install and the `Dockerfile` need), and the GitLab component path in `.gitlab-ci.yml`.
+
+Until then, the server's tests run with `uv run pytest` (uv resolves the dependencies without a lockfile), but the pages
+can't be installed, tested or built without the private registry, and the Docker image can't be built.
+
 ## Deployment (vibe app environment)
 
-The repo lives at GitLab `[REDACTED-GITLAB-PATH]` with the `vibe-app` topic. The vibe environment deploys **one image per repo**, so:
+The repo lives at GitLab `PLACEHOLDER-GITLAB-PATH` (see [Rebuilt from an export](#rebuilt-from-an-export)) with the `vibe-app` topic. The vibe environment deploys **one image per repo**, so:
 
 - the root [`Dockerfile`](Dockerfile) builds the server and the pages into one image, running the tests of both. The business-context page is the admin page of business-context-service, which stays a separate service: agent-chat passes `/business-context/api/` on to it (`BUSINESS_CONTEXT_URL`). People sign in here; agent-chat tells the service who is asking (`BUSINESS_CONTEXT_TOKEN`), and the service's `ADMINS` decides who may use the page. Uploads pass through here too, so this app's route must allow request bodies as large as the service's does;
 - the pages' kit (Aurora ReactKit) comes from the private registry, read anonymously; if the registry ever wants a token, the pages' stage takes it as the optional build secret `npm_token` (the shared build-image component would need a way to pass `--secret`);

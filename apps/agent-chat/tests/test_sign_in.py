@@ -25,11 +25,11 @@ def test_signing_in_and_out(visitor: httpx.Client) -> None:
     assert visitor.get("/api/conversations").status_code == 401
     for wrong in (
         {"email": "ana@example.com", "password": "no"},
-        {"email": "who@example.com", "password": "[REDACTED]"},
+        {"email": "who@example.com", "password": "a-password"},
     ):
         assert visitor.post("/api/login", json=wrong).status_code == 401
 
-    answer = visitor.post("/api/login", json={"email": " Ana@Example.com", "password": "[REDACTED]"})
+    answer = visitor.post("/api/login", json={"email": " Ana@Example.com", "password": "a-password"})
     assert answer.json() == {"next": "/"}
     assert {"HttpOnly", "SameSite=lax", "Path=/"} <= set(answer.headers["set-cookie"].split("; "))
     assert visitor.get("/api/conversations").json() == {
@@ -43,7 +43,7 @@ def test_signing_in_and_out(visitor: httpx.Client) -> None:
 
 
 def test_the_cookie_is_secure_except_on_localhost(visitor: httpx.Client) -> None:
-    body = {"email": "ana@example.com", "password": "[REDACTED]"}
+    body = {"email": "ana@example.com", "password": "a-password"}
     assert "Secure" not in visitor.post("/api/login", json=body).headers["set-cookie"]
     deployed = visitor.post("/api/login", json=body, headers={"host": "internal-platform.internal.example"})
     assert "Secure" in deployed.headers["set-cookie"]
@@ -80,7 +80,7 @@ def test_signing_in_returns_to_a_page_of_this_site_only(visitor: httpx.Client) -
     linked = "/business-context/#/products/acme/files/50%25%20off.md"  # a file the business-context page has open
     fine = ["/business-context/", linked]
     for target, expected in [*((good, good) for good in fine), *((bad, "/") for bad in evil)]:
-        body = {"email": "ana@example.com", "password": "[REDACTED]", "next": target}
+        body = {"email": "ana@example.com", "password": "a-password", "next": target}
         assert visitor.post("/api/login", json=body).json() == {"next": expected}
         # Already signed in, the sign-in page sends you on.
         assert visitor.get("/login", params={"next": target}).headers["location"] == expected

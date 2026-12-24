@@ -41,13 +41,13 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, addresses: tuple[str,
     _, outside = addresses
     for name, value in {
         "DATA_DIR": str(tmp_path),
-        "SESSION_SECRET": "[REDACTED]",
+        "SESSION_SECRET": "a-secret",
         "APP_USERS": ",".join(f"{name}@example.com:{HASH}" for name in ("ana", "bo", "root")),
         "ADMIN_EMAILS": "Root@example.com",
-        "API_KEYS": "[REDACTED]",
+        "API_KEYS": "evals:key-1",
         "APP_URL": "https://platform.test",
         "NEXOS_API_URL": f"{outside}/v1",
-        "NEXOS_API_KEY": "[REDACTED]",
+        "NEXOS_API_KEY": "model-key",
         "NEXOS_MODEL_ID": "a-model",
         "MCP_GATEWAY_URL": f"{outside}/mcp",
         "MCP_KEY_FINANCE": "mcpk_finance",
@@ -55,7 +55,7 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, addresses: tuple[str,
         "NEXOS_APPS_AGENT_ID": "",
         "NEXOS_AGENT_API_KEY": "",
         "BUSINESS_CONTEXT_URL": f"{outside}/service",
-        "BUSINESS_CONTEXT_TOKEN": "[REDACTED]",
+        "BUSINESS_CONTEXT_TOKEN": "platform-token",
     }.items():
         monkeypatch.setenv(name, value)
     standins.world.__init__()
@@ -70,7 +70,7 @@ def visitor(world: standins.World, addresses: tuple[str, str]) -> Iterator[httpx
 
 
 def sign_in(client: httpx.Client, email: str = "ana@example.com") -> httpx.Client:
-    answer = client.post("/api/login", json={"email": email, "password": "[REDACTED]"})
+    answer = client.post("/api/login", json={"email": email, "password": "a-password"})
     assert answer.status_code == 200, answer.text
     return client
 
