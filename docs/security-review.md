@@ -134,7 +134,7 @@ systems accept it.
 | Can another site make a change with someone's cookie? | `identity/auth.py`: `own_pages_only` | `test_sign_in.py` |
 | Can someone reach another person's conversation? | `entrypoints/conversations.py`: `_visible`; `entrypoints/chat.py`: `chat`, `_run_of` | `test_sign_in.py`, `test_chat.py` |
 | Can someone read another person's or program's run, or start a workflow without the right to? | `entrypoints/run_api.py`: `read_run`, `_reader`, `_starter`; `run/workflows.py`: `open_to` | `test_runs.py`, `test_workflow_identity.py`, `test_partnerships_news.py` |
-| What does a workflow's run run as, and can it become something else? | `run/workflows.py`: `Workflow.runs_as`, `start`, `resume_unfinished`, `_no_longer_runs_as` | `test_workflow_identity.py` |
+| What does a workflow's run run as, and can it become something else? | `run/workflows.py`: `Workflow.runs_as`, `record`, `resume_unfinished`, `_no_longer_runs_as` | `test_workflow_identity.py` |
 | Can a workflow run with another's key, an agent's, or none? | `run/workflows.py`: `register`; `identity/credentials.py`: `ServiceIdentity`, `_gateway_key` | `test_workflow_identity.py` |
 | Who can delete a run? | `entrypoints/run_api.py`: `delete_run` | `test_runs.py` |
 | Does a run go on after its starter lost access? | `entrypoints/run_api.py`: `may_still_run`; `run/workflows.py`: `open_to` | `test_runs.py`, `test_workflow_identity.py` |

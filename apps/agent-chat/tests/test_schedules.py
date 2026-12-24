@@ -113,7 +113,7 @@ def test_a_scheduled_run_has_the_key_of_its_service_identity(minutely: Workflow,
 
 def test_only_a_workflows_own_schedule_starts_it(minutely: Workflow) -> None:
     async def start(starter: StartedBy, name: str = "errand") -> None:
-        workflows.start(name, {}, starter, "schedule")
+        workflows.record(name, {}, starter, "schedule")
 
     for stranger in (StartedBy("schedule", REPORT), StartedBy("schedule", "nobody")):
         with pytest.raises(workflows.UnknownWorkflow):
@@ -191,21 +191,38 @@ def test_a_run_that_someone_started_does_not_hold_up_the_schedule(minutely: Work
     asyncio.run(scenario())
 
 
-def test_a_run_and_the_record_of_its_slot_are_stored_together(
-    minutely: Workflow, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("fails", ["INSERT INTO schedule_slots", "INSERT INTO schedules", "COMMIT"])
+def test_a_run_and_the_record_of_its_slot_are_stored_together_before_any_step(
+    minutely: Workflow, world: World, monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
     look("2025-03-03 04:00:30")
-    usual = db.keep_schedule_slot
+    usual = db._run
 
-    def broken(*given: Any, **more: Any) -> None:
-        raise OSError("the disk is full")
+    def full(sql: str, *values: Any) -> list[dict[str, Any]]:
+        if sql.strip().startswith(fails):
+            raise OSError("the disk is full")
+        return usual(sql, *values)
 
-    monkeypatch.setattr(db, "keep_schedule_slot", broken)
+    monkeypatch.setattr(db, "_run", full)
     assert look("2025-03-03 04:01:10") == []
-    assert (db.list_runs(), became("errand")) == ([], [])
-    monkeypatch.setattr(db, "keep_schedule_slot", usual)
+    monkeypatch.setattr(db, "_run", usual)
+    assert (db.list_runs(), became("errand"), world.errand_steps) == ([], [], [])
     [run] = look("2025-03-03 04:01:40")
     assert became("errand") == [one("2025-03-03 04:01", "started", run)]
+    assert {context.run_id for context in world.errand_steps} == {run["id"]}
+
+
+def test_the_first_step_of_a_scheduled_run_finds_its_slot_recorded(minutely: Workflow, world: World) -> None:
+    found: list[Any] = []
+
+    def fetch(_: Any) -> None:
+        with db.together():
+            found.extend(became("errand"))
+
+    world.errand["fetch"] = fetch
+    [run] = look("2025-03-03 04:00:30", "2025-03-03 04:01:00")
+    assert (run["status"], found) == ("succeeded", [one("2025-03-03 04:01", "started", run)])
+    assert [step["status"] for step in run["steps"]] == ["succeeded"] * 3  # each at its first attempt
 
 
 def test_a_workflow_that_cannot_be_started_is_tried_again_and_stops_no_other(
@@ -214,14 +231,14 @@ def test_a_workflow_that_cannot_be_started_is_tried_again_and_stops_no_other(
     register(monkeypatch, replace(minutely, name="second-errand", service_identity=None, schedule=None))
     other = replace(workflows._registered["second-errand"], service_identity=ServiceIdentity("second", "SECOND_KEY"))
     register(monkeypatch, replace(other, schedule=Schedule("* * * * *")))
-    usual, broken = workflows.start, ["errand"]
+    usual, broken = workflows.record, ["errand"]
 
-    def start(name: str, *given: Any, **more: Any) -> Any:
+    def record(name: str, *given: Any, **more: Any) -> Any:
         if name in broken:
             raise OSError("the disk is full")
         return usual(name, *given, **more)
 
-    monkeypatch.setattr(workflows, "start", start)
+    monkeypatch.setattr(workflows, "record", record)
     look("2025-03-03 04:00:30")
     with caplog.at_level(logging.ERROR, "uvicorn.error"):
         assert [run["name"] for run in look("2025-03-03 04:01:10")] == ["second-errand"]

@@ -233,10 +233,10 @@ def together() -> Generator[None]:
     _run("BEGIN")
     try:
         yield
+        _run("COMMIT")
     except BaseException:
         _run("ROLLBACK")
         raise
-    _run("COMMIT")
 
 
 def _json(value: Any) -> str | None:

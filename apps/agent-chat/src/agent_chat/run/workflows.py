@@ -19,8 +19,8 @@ A workflow can declare a schedule (schedule.py). The scheduler then starts its r
 schedule and running as the workflow's service identity, which it must have.
 
 There is no workflow engine behind this. The rest of the app uses only Workflow, Step, StepContext, GiveUp, RunsAs,
-StartedBy, ServiceIdentity, Schedule, UnknownWorkflow, register, registered, start and resume_unfinished, which is what
-a durable-execution library would have to provide in its place.
+StartedBy, ServiceIdentity, Schedule, UnknownWorkflow, register, registered, start, record, carry_out and
+resume_unfinished, which is what a durable-execution library would have to provide in its place.
 """
 
 import asyncio
@@ -213,16 +213,33 @@ def start(
     name: str,
     parameters: dict[str, Any],
     started_by: StartedBy,
+    trigger: Literal["api", "manual"],
+    idempotency_key: str | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Returns the run, which goes on in the background, and whether it is new (`record`)."""
+    run, new = record(name, parameters, started_by, trigger, idempotency_key)
+    if new:
+        carry_out(run)
+        now = db.get_run(run["id"])
+        assert now
+        run = now
+    return run, new
+
+
+def record(
+    name: str,
+    parameters: dict[str, Any],
+    started_by: StartedBy,
     trigger: Literal["api", "manual", "schedule"],
     idempotency_key: str | None = None,
     scheduled_for: int | None = None,
     late: bool = False,
 ) -> tuple[dict[str, Any], bool]:
-    """Returns the run, which goes on in the background, and whether it is new: with an idempotency key this starter has
-    used for this workflow before, it is the run from then, whatever the parameters. The run runs as the workflow's
-    service identity if it declares one, else as its starter; who started it is recorded either way. A run that the
-    schedule starts also records the slot it is for (`scheduled_for`, in milliseconds since 1970) and whether it was
-    started `late`."""
+    """Stores a run without starting on its steps: that is for `carry_out`, or for the next process if this one stops
+    before. Returns the run and whether it is new: with an idempotency key this starter has used for this workflow
+    before, it is the run from then, whatever the parameters. The run runs as the workflow's service identity if it
+    declares one, else as its starter; who started it is recorded either way. A run that the schedule starts also
+    records the slot it is for (`scheduled_for`, in milliseconds since 1970) and whether it was started `late`."""
     workflow = _registered.get(name)
     if not workflow or not workflow.open_to(started_by):
         raise UnknownWorkflow(name)
@@ -239,11 +256,15 @@ def start(
         scheduled_for=scheduled_for,
         late=late if scheduled_for is not None else None,
     )
-    if new:
-        runs.in_background(_carry_out(workflow, id))
     run = db.get_run(id)
     assert run
     return run, new
+
+
+def carry_out(run: dict[str, Any]) -> None:
+    """Starts on the steps of a new run, in the background. The first one begins before this returns, so never inside
+    `db.together`: a run whose record is rolled back must have done nothing."""
+    runs.in_background(_carry_out(_registered[run["name"]], run["id"]))
 
 
 def resume_unfinished(may_run: Callable[[StartedBy], bool]) -> None:

@@ -498,7 +498,8 @@ the moments at which the expression is due. It starts a run for the newest one.
   the clocks change.
 - **One run per slot.** The run's idempotency key is the workflow's name and the slot's time in UTC, such as
   `lead-generation@2027-03-01T04:00:00Z`. Starting a run for the same slot again gives the run that is there.
-- **What became of every slot is recorded**, in the table `schedule_slots`, and stored together with the slot's run.
+- **What became of every slot is recorded**, in the table `schedule_slots`, and stored together with the slot's run
+  before its first step begins.
   [Below](#what-became-of-each-slot) are the outcomes and who can read them.
 - **After downtime, only the newest missed slot runs, and it is marked late,** however old it is. How far the scheduler
   has looked is stored for each workflow (the table `schedules`), so a starting server knows which slots the last one

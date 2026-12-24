@@ -106,13 +106,15 @@ def _look(workflow: Workflow, now: datetime) -> dict[str, Any] | None:
         if slot:
             _keep_older(workflow, after, slot, "missed" if on else "skipped_off")
             if on:
-                run = _start(workflow, slot, late=(now - slot).total_seconds() > LATE_AFTER_S)
+                run = _record_run(workflow, slot, late=(now - slot).total_seconds() > LATE_AFTER_S)
             else:
                 db.keep_schedule_slot(name, _ms(slot), "skipped_off")
         elif on and seen and seen["outcome"] == "skipped_off" and looked_until < seen["slot"] <= _ms(now):
-            run = _start(workflow, _moment(seen["slot"]), late=True)
+            run = _record_run(workflow, _moment(seen["slot"]), late=True)
         if on:
             db.keep_schedule_checked_until(name, _ms(now))
+    if run:
+        workflows.carry_out(run)
     return run
 
 
@@ -130,15 +132,16 @@ def _keep_older(workflow: Workflow, after: datetime, newest: datetime, outcome: 
     log.warning("Slots of %s before %s that get no run (%s): %s", workflow.name, _text(newest), outcome, many)
 
 
-def _start(workflow: Workflow, slot: datetime, late: bool) -> dict[str, Any] | None:
-    """The slot's run, unless the workflow's last one is still going. Either way the slot is recorded."""
+def _record_run(workflow: Workflow, slot: datetime, late: bool) -> dict[str, Any] | None:
+    """The slot's new run, still to be carried out, unless the workflow's last one is still going. Either way the slot
+    is recorded."""
     schedule = workflow.schedule
     assert schedule
     if db.scheduled_run_under_way(workflow.name):
         db.keep_schedule_slot(workflow.name, _ms(slot), "skipped_overlap")
         log.warning("%s gets no run for %s: its last scheduled run is still going", workflow.name, _text(slot))
         return None
-    run, new = workflows.start(
+    run, new = workflows.record(
         workflow.name,
         schedule.parameters,
         StartedBy("schedule", workflow.name),
