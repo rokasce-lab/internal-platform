@@ -156,9 +156,6 @@ The layers came from one flat package. Functions kept their names; the modules t
 | new | `run/use_cases.py` | imports the use cases at startup (`USE_CASES_DIR`) |
 | new | `connectors/` | empty, with a README |
 
-What a use case uses to write a workflow is also named by the `run` package itself:
-`from agent_chat.run import Workflow, Step, StepContext, GiveUp, RunsAs, register`.
-
 ## Entry points
 
 **Web chat.** The page sends the newest message to `POST /api/chat`; the server has the earlier ones. The answer comes
