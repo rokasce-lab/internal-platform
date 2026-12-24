@@ -17,6 +17,7 @@ Backend services are Python; only the pages are TypeScript.
 |---|---|
 | [Agents](docs/agents.md) | what an agent's file says, how to add one, and the list of all of them for Security |
 | [Architecture](docs/architecture.md) | what the parts are, how the code is laid out in layers, how a question becomes an answer, what is stored |
+| [Design decisions](docs/design.md) | what each layer owns and must not own, and why the platform is built the way it is: each decision, the options that lost, and what is decided but not built |
 | [Use cases](use_cases/README.md) | where a project's own workflows go, what they may import, and how the server finds them |
 | [Adding a use case](docs/adding-a-use-case.md) | a walkthrough with the first one, the partnerships news, as the example |
 | [Identity](docs/identity.md) | who may sign in and ask, and who the gateway sees |

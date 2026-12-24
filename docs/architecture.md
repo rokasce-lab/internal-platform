@@ -4,6 +4,8 @@ What the server does, and what happens between a question and its answer. Who is
 [identity.md](identity.md); settings are in [configuration.md](configuration.md); how an agent is defined is in
 [agents.md](agents.md).
 
+Why it is built this way, and what is decided but not built yet, is in [design.md](design.md).
+
 ## The parts
 
 One Python server ([`apps/agent-chat`](../apps/agent-chat), FastAPI) does everything: it signs people in, serves the
