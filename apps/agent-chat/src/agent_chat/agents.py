@@ -6,7 +6,7 @@ same step when a question spans domains. What the agents are is in definitions.p
 
 import asyncio
 import time
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -18,10 +18,11 @@ from mcp import Client
 from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 from mcp.types import RequestParamsMeta
 
-from . import auth, prompts, settings
+from . import auth, delegation, prompts, settings
 from .definitions import DOMAIN_AGENTS, EXTERNAL_AGENTS, DomainAgent, ExternalAgent
 from .loop import NoDataAccess, Result, Tool, run_agent
 from .messages import Answer, Chunk, Emit, for_model
+from .oidc import Person
 from .tracer import Span, Tracer
 
 ORCHESTRATOR_MAX_STEPS = 6
@@ -56,22 +57,41 @@ def answer_text(run: dict[str, Any]) -> str:
     return run.get("text") or (texts[-1] if texts else "") or f"{run['label']} returned no answer."
 
 
-async def _say_status(response: httpx2.Response) -> None:
+class NoAccess(Exception):
+    """The gateway refused the person an agent works for."""
+
+
+def _say_status(agent: DomainAgent, person: Person | None) -> Callable[[httpx2.Response], Awaitable[None]]:
     """The MCP client's own errors leave the status out, and a wrong key would look like an outage."""
-    if response.status_code in (401, 403) or response.status_code >= 500:
+
+    async def check(response: httpx2.Response) -> None:
+        if response.status_code not in (401, 403) and response.status_code < 500:
+            return
         await response.aread()
-        # The error goes to the trace and the model, and an error page may repeat the credential.
+        # The error goes to the trace and the model: it doesn't say who the person is, nor repeat the credential, which
+        # an error page may.
         said = response.text
         if credential := response.request.headers.get("Authorization", "").removeprefix("Bearer "):
             said = said.replace(credential, "[credential]")
-        raise RuntimeError(f"MCP gateway: HTTP {response.status_code}: {said[:500]}")
+        said = f"HTTP {response.status_code}: {said[:500]}"
+        if response.status_code == 401:
+            raise RuntimeError(
+                f"The platform's credential for the {agent.label} was not accepted. This is a fault of the platform, "
+                f"not of anyone's access rights: MCP gateway: {said}"
+            )
+        if response.status_code == 403 and person:
+            raise NoAccess(f"The person who asked has no access through the {agent.label}: MCP gateway: {said}")
+        raise RuntimeError(f"MCP gateway: {said}")
+
+    return check
 
 
 type Asker = auth.User | auth.ApiCaller
 
 
 def _gateway_key(asker: Asker, agent: DomainAgent) -> str:
-    """What the agent shows the MCP gateway, by who is asking: a program its own service account, never the agent's."""
+    """The service account key the agent shows the MCP gateway when it doesn't name a person, by who is asking: a program
+    its own, never the agent's."""
     if isinstance(asker, auth.ApiCaller):
         if key := settings.pairs("API_GATEWAY_KEYS").get(asker.name):
             return key
@@ -103,14 +123,25 @@ def _trace_context(tracer: Tracer, span: Span) -> RequestParamsMeta:
 async def _gateway(agent: DomainAgent, asker: Asker, tracer: Tracer, agent_span: Span) -> AsyncGenerator[list[Tool]]:
     """The gateway tools this agent may use, while the connection is open.
 
+    Each run of an agent has its own connection, and so its own gateway session and tool list: they are never another
+    person's. With delegation on, the gateway is told who the person is and decides what they may see. It never gets the
+    service account key instead when it refuses them. A program's turn (the tool API) uses the program's own key.
+
     Every request carries the id of the span it is made for, which joins the trace to the gateway's usage log: a tool
     call its own span's, the rest (handshake, tool list, goodbye) the agent's.
     """
-    key = _gateway_key(asker, agent)
+    headers, person, assertion = {REQUEST_ID: agent_span.id}, None, None
+    if settings.names_the_person() and isinstance(asker, auth.User):
+        person = Person(asker.subject, asker.email)
+    agent_span.attrs["gatewayCredential"] = "person-assertion" if person else "service-key"
+    if person:
+        assertion = delegation.Assertion(person, agent.id, tracer.turn_id)
+    else:
+        headers["Authorization"] = f"Bearer {_gateway_key(asker, agent)}"
     url = settings.optional("MCP_GATEWAY_URL", "https://mcp.internal.example/mcp")
     prefix = settings.optional(agent.prefix_variable, agent.default_prefix)
-    http = create_mcp_http_client(headers={"Authorization": f"Bearer {key}", REQUEST_ID: agent_span.id})
-    http.event_hooks = {"request": [_name_the_call], "response": [_say_status]}
+    http = create_mcp_http_client(headers=headers, auth=assertion)
+    http.event_hooks = {"request": [_name_the_call], "response": [_say_status(agent, person)]}
     meta = _trace_context(tracer, agent_span)
     async with (
         http,

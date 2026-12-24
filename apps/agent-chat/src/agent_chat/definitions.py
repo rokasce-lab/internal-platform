@@ -78,7 +78,8 @@ class DomainAgent:
     """Shown to the orchestrator so it can route."""
     instructions: str
     key_variable: str
-    """The variable with its service account key for the MCP gateway (G32), for people's turns."""
+    """The variable with its service account key for the MCP gateway (G32), for people's turns when the gateway isn't told
+    who the person is."""
     prefix_variable: str
     default_prefix: str
     """Only gateway tools whose names start with the prefix are given to the agent."""

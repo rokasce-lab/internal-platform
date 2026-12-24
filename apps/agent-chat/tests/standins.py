@@ -7,6 +7,7 @@ import threading
 import time
 from base64 import b64encode, urlsafe_b64encode
 from collections.abc import AsyncIterator, Callable
+from contextvars import ContextVar
 from hashlib import sha256
 from typing import Any
 from urllib.parse import parse_qs, quote, urlencode
@@ -19,7 +20,16 @@ from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-gateway = MCPServer("gateway")
+_asking: ContextVar[str] = ContextVar("asking", default="")  # the `sub` of the assertion a request came with
+
+
+class Gateway(MCPServer):
+    async def list_tools(self) -> list[Any]:
+        hidden = world.hidden_tools.get(_asking.get(), ())
+        return [tool for tool in await super().list_tools() if tool.name not in hidden]
+
+
+gateway = Gateway("gateway")
 
 
 @gateway.tool(name="bq-finance_run_query")
@@ -65,6 +75,11 @@ class World:
         self.gateway_requests: list[dict[str, Any]] = []
         self.gateway_status = 0  # an error for every call
         self.gateway_goodbye = 0.0  # seconds to close a session
+        self.gateway_trusts: Any = None  # the platform's public key: every call must have an assertion signed with it
+        self.gateway_refuses: Callable[[dict[str, Any], dict[str, Any]], bool] = lambda claims, body: False
+        self.gateway_sessions: dict[str, str] = {}  # whose each session is: the `sub` it was first used with
+        self.hidden_tools: dict[str, set[str]] = {}  # what a person doesn't see, by `sub`
+        self.clock: Callable[[], float] = time.time  # the gateway's
         self.service: tuple[int, dict[str, str]] = (200, {})
         self.service_requests: list[dict[str, Any]] = []
         self.person = "ana@example.com"  # who is signed in at the provider
@@ -84,12 +99,41 @@ app = FastAPI(lifespan=lambda _: gateway.session_manager.run())
 async def gateway_moods(request: Request, call_next: Any) -> Response:
     if request.url.path == "/mcp":
         body = json.loads(await request.body() or "{}")
-        world.gateway_requests.append({"method": request.method, "headers": dict(request.headers), "body": body})
+        seen = {"method": request.method, "headers": dict(request.headers), "body": body}
+        world.gateway_requests.append(seen)
         if world.gateway_status:
             return Response(f"who are you? {request.headers['authorization']}", world.gateway_status)
+        if world.gateway_trusts:
+            sent = request.headers["authorization"]
+            try:
+                seen["claims"] = claims = checked_assertion(sent.removeprefix("Bearer "))
+            except jwt.PyJWTError as error:
+                return Response(f"{error!r} in {sent}", 401)
+            whose = world.gateway_sessions.setdefault(request.headers.get("mcp-session-id", ""), claims["sub"])
+            if "mcp-session-id" in request.headers and whose != claims["sub"]:
+                return Response("another person's session", 403)
+            if world.gateway_refuses(claims, body):
+                return Response(f"not in the group: {sent}", 403)
+            _asking.set(claims["sub"])
         if request.method == "DELETE":
             await asyncio.sleep(world.gateway_goodbye)
     return await call_next(request)
+
+
+AUDIENCE = "https://gateway.test"
+
+
+def checked_assertion(token: str) -> dict[str, Any]:
+    """As the gateway is expected to: signed by the platform, for this gateway, and valid now, for 5 minutes at most."""
+    if jwt.get_unverified_header(token).get("kid") != "platform-1":
+        raise jwt.InvalidKeyError("unknown kid")
+    required = ["iss", "sub", "email", "aud", "iat", "exp", "jti", "act", "run_id"]
+    options = {"require": required, "verify_exp": False, "verify_iat": False}  # by world.clock instead
+    claims = jwt.decode(token, world.gateway_trusts, algorithms=["ES256"], issuer="ai-platform",
+                        audience=AUDIENCE, options=options)  # fmt: skip
+    if not claims["iat"] <= world.clock() < claims["exp"] <= claims["iat"] + 300:
+        raise jwt.ExpiredSignatureError("not valid now")
+    return claims
 
 
 @app.post("/v1/chat/completions")
