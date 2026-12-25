@@ -1,10 +1,12 @@
 id: apps_data
 label: Apps data agent (nexos)
 kind: external
+# PLACEHOLDER to confirm: the real owner team was not known when this repo was rebuilt.
 owner_team: PLACEHOLDER-OWNER-TEAM
 purpose: >-
   Answers questions about the apps for people, with an agent hosted in nexos.ai.
 entry_points: [web_chat]
+# PLACEHOLDER to confirm: written from the agent's description, not yet by its owner team.
 data_classes:
   - "Apps data: installs, usage, store metrics and other app analytics"
 http:

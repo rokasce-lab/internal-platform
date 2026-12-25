@@ -80,8 +80,9 @@ What is checked in the ID token:
 | `email`, `email_verified` | an email, and exactly `true` |
 
 **UserInfo.** Some providers leave the email out of the ID token (Okta can, for example). If `email` or `email_verified`
-is missing, the platform asks the UserInfo endpoint and uses its answer for both. If the ID token says
-`email_verified: false`, the person is refused without asking.
+is missing, the platform asks the UserInfo endpoint and uses its answer for both, whatever the ID token said about the
+other one. So an ID token with an email and `email_verified: false` is refused without asking, but one without an email
+and with `email_verified: false` is decided by UserInfo's answer.
 
 The sign-in page shows only a general reason. The log has the exact one.
 
@@ -90,13 +91,13 @@ The sign-in page shows only a general reason. The log has the exact one.
 ```mermaid
 flowchart TD
   start["Request to ask a question"] --> kind{"Web chat or tool API?"}
-  kind -->|web chat| cookie{"Valid session cookie, under 12 hours old?"}
+  kind -->|web chat| page{"Sent from the platform's own page?"}
+  page -->|no| r403["403"]
+  page -->|yes| cookie{"Valid session cookie, under 12 hours old?"}
   cookie -->|no| r401["401: sign in"]
   cookie -->|yes| allowed{"Email on OIDC_ALLOWED_EMAILS, or in OIDC_ALLOWED_DOMAIN?"}
   allowed -->|"no, or neither is set"| r401
-  allowed -->|yes| page{"Sent from the platform's own page?"}
-  page -->|no| r403["403"]
-  page -->|yes| owner{"New conversation, or their own?"}
+  allowed -->|yes| owner{"New conversation, or their own?"}
   owner -->|"no, an admin"| r403
   owner -->|"no, anyone else"| r404["404"]
   owner -->|yes| ask["The turn runs"]
@@ -185,7 +186,7 @@ The server doesn't start when a workflow's service identity can't be used:
 - another workflow declares the same variable, or a service identity of the same name
 - its variable is an agent's `gateway.key_env`
 
-The error names the workflow, the service identity and the variable, never a key. A key for each workflow limits what
+The error names the workflow and the service identity, and the variable where that is the cause, never a key. A key for each workflow limits what
 that workflow can do at the gateway, and makes its calls traceable. It doesn't protect one use case's key from another
 use case's code: all of them run in the server's process, which holds every key. Review does that.
 

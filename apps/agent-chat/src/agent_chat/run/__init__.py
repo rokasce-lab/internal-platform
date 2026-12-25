@@ -1,6 +1,6 @@
 """Doing the work: the agent loop, the orchestrator and its turns, the chat turns that outlive their requests, the
-workflow runner with its run and step records, the use cases it finds, and what the agents are (their files, their
-prompts, the inventory). It may import `core`, `identity`, `context` and `gateways`; it must not import `entrypoints`.
+workflow runner with its run and step records, the scheduler that starts the workflows that have a schedule, the use
+cases it finds, and what the agents are (their files, their prompts, the inventory). It may import `core`, `identity`, `context` and `gateways`; it must not import `entrypoints`.
 
 `Settings`, which declares a workflow's settings file, is the context layer's: it is named here so that a use case
 imports it with the rest. `Schedule` declares when a workflow runs by itself (schedule.py).

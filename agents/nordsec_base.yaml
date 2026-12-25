@@ -1,10 +1,12 @@
 id: nordsec_base
 label: Nordsec base data agent
 kind: domain
+# PLACEHOLDER to confirm: the real owner team was not known when this repo was rebuilt.
 owner_team: PLACEHOLDER-OWNER-TEAM
 purpose: >-
   Answers general company data questions for people and programs, through the MCP gateway.
 entry_points: [web_chat, tool_api]
+# PLACEHOLDER to confirm: written from the agent's description, not yet by its owner team.
 data_classes:
   - "Company data: products, users, subscriptions, marketing and other nordsec-base metrics"
 gateway:

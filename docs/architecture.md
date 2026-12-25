@@ -108,7 +108,7 @@ every layer below it, and `main.py` may import them all. Nothing imports upwards
 | `identity` | who is asking and as whom the platform acts: sign-in, sessions, the allowlists, API keys, the token naming a person, who started a run and what it runs as, a workflow's service identity, the gateway key for whoever asks or whatever a run runs as | `core` |
 | `core` | what every layer uses: settings, the database, traces, the format of stored and streamed messages | no layer |
 
-Each folder's `__init__.py` says the same. [`test_layers.py`](../apps/agent-chat/tests/test_layers.py) imports each
+Each folder's `__init__.py` says the same: what the layer owns and what it may import. [`test_layers.py`](../apps/agent-chat/tests/test_layers.py) imports each
 layer's modules in a fresh interpreter and fails when that loads a layer it may not import. Two tangles are left,
 because undoing them is more than moving code:
 
@@ -132,7 +132,8 @@ package of that name, which was kept empty for clients of systems reached direct
 decided (December 2026).
 
 The platform itself reaches four things directly, each from the layer that owns it: the sign-in provider (`identity`),
-the two gateways (`gateways`) and business-context-service (`context`).
+the two gateways (`gateways`) and business-context-service (`context`). The one exception is the tangle above:
+`run/loop.py` still opens the agents' connection to the model gateway.
 
 Why the rule:
 
@@ -159,41 +160,42 @@ them in `.env.example` and [configuration.md](configuration.md), and is added to
 ### Where the modules went
 
 The layers came from one flat package. Functions kept their names; the modules that held two layers' code were split.
+The last column says what each module holds today.
 
 | Before, in `agent_chat/` | Now | What is in it |
 |---|---|---|
 | `main.py` | `main.py` | the app: security headers, startup and shutdown, the routers |
 | | `entrypoints/sign_in.py` | `/api/login`, its callback, `/api/logout` |
 | | `entrypoints/conversations.py` | `/api/conversations` and their traces |
-| | `entrypoints/admin.py` | `/api/agents`, `/api/prompts`, and since then `/api/workflows` |
+| | `entrypoints/admin.py` | `/api/agents`, `/api/prompts`, and since then `/api/workflows` and the switch of each schedule |
 | | `entrypoints/pages.py` | `/login` and the pages' files (`UI_DIR`) |
-| `chat.py` | `entrypoints/chat.py` | the web chat's stream and the tool API |
+| `chat.py` | `entrypoints/chat.py` | asking a question: the web chat's stream and the tool API |
 | `run_api.py` | `entrypoints/run_api.py` | reading and deleting runs, starting a workflow |
-| `oidc.py` | `identity/oidc.py` | sign-in at the provider |
-| `auth.py` | `identity/auth.py` | sessions, admins, API keys |
-| `delegation.py` | `identity/delegation.py` | the token naming a person to the gateway |
-| `agents.py` | `run/agents.py` | the orchestrator and one turn (`run_turn`) |
-| | `gateways/mcp.py` | the gateway connection and its tools (`_gateway`, `_say_status`, `NoAccess`), request ids |
-| | `gateways/model.py` | the call to a hosted agent (`_call_external`) |
-| | `identity/credentials.py` | `Asker`, and the gateway key for whoever asks (`_gateway_key`) |
-| `loop.py` | `run/loop.py` | one agent run (`run_agent`) |
+| `oidc.py` | `identity/oidc.py` | sign-in at the OpenID Connect provider |
+| `auth.py` | `identity/auth.py` | the session cookie, admins, programs' API keys |
+| `delegation.py` | `identity/delegation.py` | the signed token that names the person to the MCP gateway |
+| `agents.py` | `run/agents.py` | one turn (`run_turn`): the orchestrator calling the domain agents and the external one |
+| | `gateways/mcp.py` | the gateway connection and the tools an agent may use there (`_gateway`, `_say_status`, `NoAccess`), request ids; since then the call of a gateway tool for a workflow's step (`call_tool`) |
+| | `gateways/model.py` | the call to a hosted agent (`_call_external`); since then the plain model call for a workflow's step (`complete`) |
+| | `identity/credentials.py` | `Asker`, and the gateway key for whoever asks (`_gateway_key`); since then who started a run, what it runs as, and a workflow's `ServiceIdentity` |
+| `loop.py` | `run/loop.py` | one agent run (`run_agent`): model call, tool calls, repeat |
 | | `gateways/model.py` | one model call (`_call_model`, `_arguments`), `Tool`, `Result` |
 | | `identity/credentials.py` | `NoDataAccess` |
 | `runs.py` | `run/runs.py` | chat turns that outlive their requests |
-| `workflows.py` | `run/workflows.py` | the workflow runner |
-| `manifests.py` | `run/manifests.py` | the agents' files |
+| `workflows.py` | `run/workflows.py` | the workflow runner: steps, attempts, resuming after a restart, `StepContext` |
+| `manifests.py` | `run/manifests.py` | the agents' files in `agents/`: default prompts, gateway accounts, allowed tools |
 | `definitions.py` | `run/definitions.py` | the orchestrator's default prompt |
-| `prompts.py` | `run/prompts.py` | prompts and their versions |
-| `inventory.py` | `run/inventory.py` | the list of agents for Security |
+| `prompts.py` | `run/prompts.py` | prompts as admins edited them at `/admin/prompts`, with their versions |
+| `inventory.py` | `run/inventory.py` | the lists of agents and, since then, of workflows, for admins and `INVENTORY_READERS` |
 | `business_context.py` | `context/business_context.py` | the pass-through to business-context-service |
-| `settings.py` | `core/settings.py` | settings |
-| `db.py` | `core/db.py` | SQLite |
-| `tracer.py` | `core/tracer.py` | traces |
-| `messages.py` | `core/messages.py` | the format of stored and streamed messages |
-| new | `run/use_cases.py` | imports the use cases at startup (`USE_CASES_DIR`) |
-| new | `context/workflow_settings.py` | reading and checking a workflow's settings |
+| `settings.py` | `core/settings.py` | settings, from environment variables |
+| `db.py` | `core/db.py` | SQLite: conversations, turns, runs and their steps, schedules |
+| `tracer.py` | `core/tracer.py` | traces of turns, and of workflows' steps |
+| `messages.py` | `core/messages.py` | the format of stored and streamed messages (the AI SDK's UI messages and stream) |
+| new | `run/use_cases.py` | imports the use cases in `use_cases/` at startup (`USE_CASES_DIR`) |
+| new | `context/workflow_settings.py` | reading and checking a workflow's settings files, with a version that each run records |
 | new | `run/schedule.py` | what a workflow's schedule is, and when it is due |
-| new | `run/scheduler.py` | starts the runs that are due |
+| new | `run/scheduler.py` | the loop that starts the runs that are due |
 
 ## Entry points
 
@@ -499,7 +501,8 @@ the moments at which the expression is due. It starts a run for the newest one.
   is 06:00 local time in winter and in summer. [Below](#when-the-clocks-change) is what happens on the two nights when
   the clocks change.
 - **One run per slot.** The run's idempotency key is the workflow's name and the slot's time in UTC, such as
-  `lead-generation@2027-03-01T04:00:00Z`. Starting a run for the same slot again gives the run that is there.
+  `lead-generation@2027-03-01T04:00:00Z`. Starting a run for the same slot again gives the run that is there. (The
+  stored key also has the starter in it, as for every workflow with a service identity: see [storage](#storage).)
 - **What became of every slot is recorded**, in the table `schedule_slots`, and stored together with the slot's run
   before its first step begins.
   [Below](#what-became-of-each-slot) are the outcomes and who can read them.
@@ -514,8 +517,8 @@ the moments at which the expression is due. It starts a run for the newest one.
   The slot is recorded as skipped, and is not made up for when that run ends: the next slot is the next chance. Only
   scheduled runs count. One that a person or a program started doesn't hold up the schedule, nor the other way round.
 - **An admin can switch one workflow's schedule off, and on again, without a deploy**:
-  `POST /api/workflows/<name>/schedule` with `{"on": false}`. Who did it and when is stored, every time (the table
-  `schedule_switches`), and it stays off after a restart or a deploy. A run that is under way goes on. The slots that
+  `POST /api/workflows/<name>/schedule` with `{"on": false}`. Who did it and when is stored for every change (the
+  table `schedule_switches`), and it stays off after a restart or a deploy. A run that is under way goes on. The slots that
   pass are recorded as skipped. Once it is switched on, the newest of them gets its run, marked late, unless a newer
   slot has come due by then; the ones before it get none.
 - **The parameters are fixed**, written in the schedule. A workflow whose input changes from run to run loads it in its
@@ -528,8 +531,8 @@ the moments at which the expression is due. It starts a run for the newest one.
   schedule and when it is next due.
 - **`SCHEDULER=off` switches the scheduler off** for the whole server, for local runs and second instances: no run is
   started by a schedule. Everything else goes on, including starting the workflow by hand and resuming a scheduled run
-  that a restart cut short. Nothing is recorded in the meantime: the slots that pass count as missed once it is on
-  again.
+  that a restart cut short. Nothing is recorded in the meantime. Once it is on again, the slots that passed are
+  handled as after downtime: the newest gets its run, marked late, and the ones before it are recorded as missed.
 
 **The server must run as a single instance while the scheduler is on.** What keeps a slot to one run is the run's
 record, and each instance has its own database, a local file. A second instance would not see the first one's runs: it

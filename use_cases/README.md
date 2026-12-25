@@ -138,8 +138,9 @@ a structured result with an output schema, tools that take a batch, and writes t
   as that. The run's record says who started it either way. See
   [adding a use case](../docs/adding-a-use-case.md#4-decide-who-may-start-it-and-what-it-runs-as).
 - **A workflow can run by itself.** One that declares a schedule (`schedule=Schedule("0 6 * * 1", "Europe/Vilnius")`)
-  is started by the server at each slot, as its service identity, which it must then have. No use case in the repo
-  has one yet. See [schedules](../docs/architecture.md#schedules).
+  is started by the server at each slot, as its service identity, which it must then have. No use case here
+  has one yet; the tests' [`morning_report`](../apps/agent-chat/tests/fixtures/use_cases/morning_report/__init__.py)
+  fixture does. See [schedules](../docs/architecture.md#schedules).
 - **Names:** the folder's name is a Python package name, so lower-case letters, digits and `_`. A folder called `data`
   is ignored by git and left out of the image.
 - **Agents are not found here yet.** A use case's agent definitions are meant to live in its folder too, but the server
