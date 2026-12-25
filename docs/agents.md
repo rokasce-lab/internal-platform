@@ -23,7 +23,7 @@ flowchart LR
 
 | Field | Meaning | Kind |
 |---|---|---|
-| `id` | the agent's name for the orchestrator, in traces and in prompt versions: lower-case letters, digits and `_`. Don't change it later: saved prompt versions go by it | both |
+| `id` | the agent's name for the orchestrator, in traces and in prompt versions: lower-case letters, digits and `_`, starting with a letter, at most 64 characters, and not `orchestrator`. Don't change it later: saved prompt versions go by it | both |
 | `label` | its name for people | both |
 | `kind` | `domain`: run by this server, with tools from the MCP gateway. `external`: hosted elsewhere and called over HTTP | both |
 | `owner_team` | who answers for the agent | both |
@@ -56,7 +56,8 @@ The agents can't be loaded:
 /app/agents/sales.yaml: gateway.key_env: already used in finance.yaml
 ```
 
-- A folder without any agent file, a file that isn't valid YAML, or a field written twice.
+- A folder without any agent file: then the log says `There are no agent files (*.yaml) in ...` instead.
+- A file that isn't valid YAML, or a field written twice.
 - A missing, unknown or malformed field.
 - An `id` that another file has.
 - A `gateway.key_env` that another file has: two agents never share a service account.
@@ -92,7 +93,7 @@ and traces. There is no page for it; open the address in the browser after signi
 | `tools` | in words, which tools it has. For a domain agent: every gateway tool under its prefix that the gateway grants whoever asks |
 | `toolPrefix`, `backend` | the prefix, and the gateway backend it stands for. `null` for an external agent and the orchestrator |
 | `gatewayCredentials` | for each entry point, what the gateway gets (`mode`) and the variable it comes from (`variable`). Empty for the orchestrator, which never calls the gateway |
-| `promptVersions` | the saved version of `instructions` and `description` in effect, or `default` for the file's text |
+| `promptVersions` | for each of the agent's prompts (`instructions`, `description`, whichever it has), the saved version in effect, or `default` for the file's text |
 | `manifest` | the path of its file on the server. `null` for the orchestrator |
 
 The modes are `service-key`, `person-assertion` and, for an external agent, `own-identity`: see

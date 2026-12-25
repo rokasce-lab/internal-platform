@@ -20,7 +20,10 @@ In `.env.local`, change at least these from the example:
   sign-in without a provider.
 - `OIDC_ALLOWED_EMAILS` or `OIDC_ALLOWED_DOMAIN`: otherwise nobody can sign in, and the log says so at startup.
 - `MCP_KEY_*`: the server doesn't start without a value for each agent. Any text will do until you need data.
-- `NEXOS_*` and the other `MCP_*`: needed to get answers, not to start the server.
+- `NEXOS_*` and the other `MCP_*`: needed to get answers, not to start the server. Two exceptions stop it: a
+  `NEXOS_APPS_AGENT_ID` without `NEXOS_AGENT_API_KEY`, and an `MCP_GATEWAY_CREDENTIAL` that is neither `service-key`
+  nor `person-assertion`.
+- `SCHEDULER=off`, unless you mean to try a schedule: then nothing starts by itself.
 
 The pages need Node 24, pnpm 10.17.0 and access to the private UI registry:
 
@@ -57,18 +60,10 @@ versions that `pyproject.toml` allows, so a new release of a package can break i
 
 ## What can't be built from this repo yet
 
-This repo was rebuilt from a redacted export. These are missing, and must come from the original repo:
-
-| To restore | Without it |
-|---|---|
-| `apps/agent-chat/uv.lock` | the image can't be built; the tests run without pinned versions. The original is from before `cronsim` was added to `pyproject.toml` for the schedules: run `uv lock` once it is restored |
-| `apps/agent-chat-ui/pnpm-lock.yaml` | the image can't be built |
-| `apps/agent-chat-ui/.npmrc` (the private registry's config) | the pages can't be installed, tested or built |
-| The component path in `.gitlab-ci.yml`, now `PLACEHOLDER-GITLAB-PATH` | the GitLab pipeline can't publish the image |
-| `NEXOS_APPS_AGENT_ID`, removed from `.env.example` | the apps data agent stays hidden |
-
-The private registry must also be reachable from where the pages and the image are built. The README lists what was
-[reconstructed by hand](../README.md#rebuilt-from-an-export).
+This repo was rebuilt from a redacted export. The lockfiles, the private registry's configuration, the GitLab component
+path and the apps data agent's id must come from the original repo before the image can be built and deployed: the list,
+and what each one blocks, is under [Status](../README.md#status) in the README. The private registry must also be
+reachable from where the pages and the image are built.
 
 ## First run against the real systems
 
@@ -220,10 +215,21 @@ What became of every slot, also of those that got no run, is at `/api/workflows/
 that was skipped because the last run was still going, and each gap of slots that got no run. Nobody is told when a
 scheduled run fails: look at `/api/runs?trigger=schedule&status=failed`.
 
-The first start of a version that records who started a run adds three columns to the table of runs and fills them in
-for the rows that are there. Nothing has to be done by hand, and no row is lost: see
-[storage](architecture.md#storage). The first start of a version with schedules adds two more columns and three
-tables in the same way.
+## Upgrading a deployment
+
+What to do before deploying this version over an older one. A deployment that never ran an older one needs none of it.
+
+- **Agents' files.** The `MCP_TOOL_PREFIX_*` variables are gone, and the server ignores them. If an environment set a
+  prefix other than the file's, move it into the agent's file first: see
+  [migrating](agents.md#migrating-from-mcp_tool_prefix_).
+- **Programs' gateway keys.** `API_KEYS` keeps its format, but its keys used to borrow the agents' service accounts.
+  Now each name in `API_KEYS` needs its own gateway service account, whose key is under the same name in
+  `API_GATEWAY_KEYS`; without one, a program's question that needs an agent ends with an error. Before deploying,
+  have the gateway's owners create an account for each program with the tools it needs, and set `API_GATEWAY_KEYS`.
+  Programs also lose the apps data agent, which can't carry their identity.
+- **The table of runs.** Nothing to do by hand. The first start of a version that records who started a run adds three
+  columns to the table of runs and fills them in for the rows that are there, and the first start of a version with
+  schedules adds two more columns and three tables. No row is lost: see [storage](architecture.md#storage).
 
 ## Everyday tasks
 

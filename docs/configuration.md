@@ -7,8 +7,9 @@ runs, copy [`.env.example`](../apps/agent-chat/.env.example) to `.env.local`.
 - **Default** is what the code uses when the variable is unset or empty. Where `.env.example` suggests something else,
   the table says so.
 - **Required** settings are checked when they are first used, not at startup. The server starts without them, and the
-  feature that needs them fails. The exception is what the [agents' files](agents.md#what-is-checked-at-startup) name:
-  without those the server doesn't start.
+  feature that needs them fails. The exceptions stop the server when it starts: a variable that the
+  [agents' files](agents.md#what-is-checked-at-startup) name and that is not set, the gateway key of a workflow's
+  [service identity](#use-cases), and a value of `SCHEDULER` or `MCP_GATEWAY_CREDENTIAL` that isn't one of those listed.
 - The process reads its own environment, so a changed value needs a restart. According to `.env.example`, the vibe
   environment syncs variables into the container every 10 minutes; whether that restarts the process isn't settled here.
 - Lists are separated by commas. In `name:value` lists the names ignore case, and a value can't contain a comma.
@@ -49,7 +50,7 @@ admin starts fails in its first step, because no search model is chosen.
 
 A workflow that declares a [service identity](identity.md#runs) names one more variable of its use case's: the one with
 that identity's gateway key. It is a **secret**, it is the workflow's alone, and the server doesn't start while it is
-empty. No use case in the repo declares one yet. `GET /api/workflows` lists the variable of each that does.
+empty. No use case in `use_cases/` declares one yet; only the tests' workflows do. `GET /api/workflows` lists the variable of each that does.
 
 When a workflow runs by itself is not configuration: its [schedule](architecture.md#schedules) is written in the use
 case's code, and changes with a pull request and a deploy. Only `SCHEDULER`, above, is a setting.
@@ -82,7 +83,8 @@ With both `OIDC_ALLOWED_*` empty, nobody can sign in.
    character.
 7. If the provider can limit who may use the app, do that as well. The platform's allowlist applies either way.
 
-The server must be able to reach the provider. Each request to it has 3 seconds to connect and answer.
+The server must be able to reach the provider. A request to it fails after 3 seconds without progress: to connect, or
+between two parts of the answer.
 
 ## Models
 
@@ -143,7 +145,7 @@ have the gateway drop the old key. The platform uses one key at a time, so the g
 
 | Variable | Meaning | Default | Secret | Example |
 |---|---|---|---|---|
-| `NEXOS_APPS_AGENT_ID` | the hosted agent's id in nexos.ai. Empty hides the agent | none | no | an agent id from nexos.ai |
+| `NEXOS_APPS_AGENT_ID` | the hosted agent's id in nexos.ai. Empty hides the agent. The real id was redacted from the export this repo was rebuilt from | none | no | an agent id from nexos.ai |
 | `NEXOS_AGENT_API_KEY` | an agent-scope key, not the same as `NEXOS_API_KEY` | none: the server doesn't start if the agent's id is set | **yes** | from nexos.ai |
 
 ## Business context

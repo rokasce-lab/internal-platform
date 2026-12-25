@@ -9,7 +9,7 @@ and the manager who own the platform, and for reviewers who were not part of the
 | Mark | Meaning |
 |---|---|
 | (no mark) | Checked in this repo: its code, its docs, or its history (`git log` and the merged pull requests) |
-| **Handoff, not verified** | Taken from the handoff document about systems whose code is not in this repo: the tool gateway, its backends (the connectors) and business-context-service. Nobody checked these statements here |
+| **Handoff, not verified** | Taken from the handoff document about systems whose code is not in this repo: the MCP gateway, its backends (the connectors) and business-context-service. Nobody checked these statements here |
 | **Reason not recorded** | The decision is visible in the repo, but no doc, comment, commit or pull request says why it was made |
 
 The four layer decisions were made on 24 December 2026, by accepting the recommendations of a proposal on the five
@@ -17,8 +17,8 @@ layers. They were built the same day, in pull requests #14 to #17: each decision
 details the build settled. What they commit the team to and is still not done is in
 [Built, and what is left](#built-and-what-is-left).
 
-**Words used.** The *tool gateway* is the company's MCP gateway. The *model gateway* is nexos.ai. A *use case* is a
-folder in [`use_cases/`](../use_cases/README.md). A *run* is one chat turn or one workflow run.
+**Words used.** The *MCP gateway* is the company's gateway to tools and data, and the *model gateway* is nexos.ai. A
+*use case* is a folder in [`use_cases/`](../use_cases/README.md). A *run* is one chat turn or one workflow run.
 
 ## Contents
 
@@ -34,7 +34,7 @@ folder in [`use_cases/`](../use_cases/README.md). A *run* is one chat turn or on
   [6. Layers as subpackages, with `use_cases/` beside them](#6-layers-as-subpackages-with-use_cases-beside-them),
   [7. Agents are reviewed definition files](#7-agents-are-reviewed-definition-files),
   [8. A hand-written workflow runner, with no engine yet](#8-a-hand-written-workflow-runner-with-no-engine-yet),
-  [9. The per-person gateway token is off by default](#9-the-per-person-gateway-token-is-off-by-default),
+  [9. The token naming the person is off by default](#9-the-token-naming-the-person-is-off-by-default),
   [10. An allowlist in the app decides who may sign in](#10-an-allowlist-in-the-app-decides-who-may-sign-in),
   [11. Only a conversation's owner may ask in it](#11-only-a-conversations-owner-may-ask-in-it),
   [12. Each API key has its own gateway credential](#12-each-api-key-has-its-own-gateway-credential),
@@ -52,7 +52,7 @@ two gateways. Its parts are described in [architecture](architecture.md).
 **The rules it keeps.**
 
 1. **One way out.** The work of a run reaches a model only through the model gateway, and every other system only through
-   the tool gateway. The platform itself also reaches the sign-in provider and business-context-service, each from the
+   the MCP gateway. The platform itself also reaches the sign-in provider and business-context-service, each from the
    layer that owns it ([decision 1](#1-use-case-code-reaches-systems-only-through-the-gateways)).
 2. **Every run acts as someone the gateway can tell apart:** a person, a program by its API key, or a workflow by its
    own service identity. It never borrows another's credential
@@ -75,13 +75,13 @@ it today.
 | Layer | Owns | Must not own | Today |
 |---|---|---|---|
 | `entrypoints` | Turning an outside request into "start or continue this run, started by X", after checking the sender. Answering in the trigger's own form | Rights, the work itself, retries | Web chat, tool API, starting a workflow by hand or by API, and the admin endpoints that switch a schedule off and on and show what became of its slots. The clock is not here: see `run` |
-| `identity` | Who started a run, what it runs as, who may start what, and which credential the tool gateway is shown | What an identity may reach inside a system (the gateway's policy); any system's own credential | Sign-in, sessions, allowlists, API keys, the per-person token (off), "started by" and "runs as", and a workflow's service identity with its own gateway key ([2](#2-unattended-work-runs-as-one-service-identity-per-workflow)) |
+| `identity` | Who started a run, what it runs as, who may start what, and which credential the MCP gateway is shown | What an identity may reach inside a system (the gateway's policy); any system's own credential | Sign-in, sessions, allowlists, API keys, the token naming the person (off), "started by" and "runs as", and a workflow's service identity with its own gateway key ([2](#2-unattended-work-runs-as-one-service-identity-per-workflow)) |
 | `run` | Doing the work: the agent loop, the orchestrator, chat turns, the workflow runner and its records, the scheduler, loading use cases, the agents' files and prompts | Credentials; how a system is reached | As described. The scheduler is a loop in this layer that starts a workflow's runs when its schedule is due ([4](#4-the-schedule-clock-lives-in-this-server)) |
 | `context` | Handing a run the business values it needs, exact and versioned, and recording which version it used. The pass-through to business-context-service's page | The content, its editing and its review (business-context-service); data queries | The pass-through, and the reader of a workflow's settings files, whose checked values and version go on every run ([3](#3-a-workflows-settings-live-in-its-use-cases-folder-for-now)) |
 | `gateways` | Every connection that a run's work makes out of the platform, to models and to tools, with the credential that `identity` picked and the id that joins a call to the run | A system's credential, access policy, what a use case makes of an answer | A model client with `complete` for steps; a tool client for agents, and one call of a gateway tool for a step, behind `StepContext.call_tool` ([1](#1-use-case-code-reaches-systems-only-through-the-gateways)) |
 | `core` | Settings, the database, traces, the message format | Any layer's logic | As described |
 
-There is no `connectors` layer. A connector is a backend behind the tool gateway that holds one system's credential,
+There is no `connectors` layer. A connector is a backend behind the MCP gateway that holds one system's credential,
 built and run with the gateway, not in this repo. The empty package of that name was removed
 ([decision 1](#1-use-case-code-reaches-systems-only-through-the-gateways)).
 
@@ -120,9 +120,9 @@ flowchart TB
   clock --> sch --> id2 --> run2 --> ctx2 --> gw2
 
   mg1[("model gateway")]
-  tg1[("tool gateway: ana's rights")]
+  tg1[("MCP gateway: ana's rights")]
   mg2[("model gateway")]
-  tg2[("tool gateway: the service's rights")]
+  tg2[("MCP gateway: the service's rights")]
   c1["connector: BigQuery"]
   c2["connectors: Slack, Ahrefs"]
   gw1 --> mg1
@@ -131,7 +131,7 @@ flowchart TB
   gw2 --> tg2 --> c2
 ```
 
-The connectors named are examples, behind the tool gateway and outside this repo. What sits behind the tool gateway is
+The connectors named are examples, behind the MCP gateway and outside this repo. What sits behind the MCP gateway is
 **Handoff, not verified**.
 
 ---
@@ -145,10 +145,10 @@ it.
 ### 1. Use-case code reaches systems only through the gateways
 
 **Question.** May use-case code open a connection to a system directly, with a credential held in this server, or only
-through the tool gateway?
+through the MCP gateway?
 
 **Decision.** Only through the gateways. A use case reaches a model with `complete` and every other system with
-`call_tool`, as the run's identity. Every system a workflow needs is a connector behind the tool gateway.
+`call_tool`, as the run's identity. Every system a workflow needs is a connector behind the MCP gateway.
 "Connector" means such a backend, so the empty `connectors` package in this repo is removed. The platform itself still
 reaches four things directly, each from the layer that owns it: the sign-in provider, the two gateways, and
 business-context-service.
@@ -165,7 +165,7 @@ business-context-service.
 - **Fewer ways for web text to reach inside.** The server's pod can reach other internal services, as the cluster has no
   network policies (**Handoff, not verified**). A fetch from this process could be steered at them by text from the web;
   an isolated connector is a safer place for it. (This point is an assumption.)
-- It is the same rule the agents already follow: they reach data only through the tool gateway.
+- It is the same rule the agents already follow: they reach data only through the MCP gateway.
 
 **Options considered.**
 
@@ -180,7 +180,7 @@ business-context-service.
 **What it commits the team to.**
 
 - Every new system needs a connector from the gateway's owners, and the team depends on their pace.
-- The tool gateway must be fit for unattended daily jobs. It is a sandbox with one replica today, allowing 600 requests a
+- The MCP gateway must be fit for unattended daily jobs. It is a sandbox with one replica today, allowing 600 requests a
   minute per key and waiting 90 seconds for a backend (**Handoff, not verified**).
 - Building `call_tool` for steps, with the run's identity, the step attempt's id as the request id, and a trace. Built:
   see below.
@@ -195,14 +195,14 @@ business-context-service.
 
 - **The package is gone.** `agent_chat.connectors` was removed with its row in
   [`test_layers.py`](../apps/agent-chat/tests/test_layers.py), and the docs now use "connector" only for a backend
-  behind the tool gateway ([architecture](architecture.md#one-way-out)). There are no recorded exceptions.
+  behind the MCP gateway ([architecture](architecture.md#one-way-out)). There are no recorded exceptions.
 - **A step calls a tool with `await context.call_tool(name, arguments)`.** The call itself is `call_tool` in
   [`gateways/mcp.py`](../apps/agent-chat/src/agent_chat/gateways/mcp.py); a use case reaches it through `StepContext`
   in `run`, which holds what the run runs as and the step's idempotency key. `agent_chat.gateways` names only
   `complete`, `Completion` and `ToolError` for use cases. It returns the tool's structured result, else its text.
 - **As the run's identity, and no other.** The gateway is shown the key of what the run runs as: the workflow's service
   identity, or the program whose API key started it. A run that runs as a person has no credential for a step, as the
-  per-person token is made for an agent's run, so its first tool call ends the step and says the workflow needs a
+  token naming the person is made for an agent's run, so its first tool call ends the step and says the workflow needs a
   service identity ([identity](identity.md#in-a-workflows-step)).
 - **Each call is traced.** Every model and tool call that a step makes is a span of that attempt, in the table
   `step_spans`, with what was sent and what came back. Each request carries the span's id, which joins it to the
@@ -263,8 +263,8 @@ gateway. The run records both who started it and what it runs as.
 - **`ServiceIdentity(name, key_env)`**
   ([`identity/credentials.py`](../apps/agent-chat/src/agent_chat/identity/credentials.py)), declared on a workflow: a
   name, and the environment variable with its own gateway key, never the key. Every run of that workflow runs as it,
-  whoever started the run. A workflow without one runs as its starter. No workflow in the repo
-  declares one yet.
+  whoever started the run. A workflow without one runs as its starter. No use case in `use_cases/`
+  declares one yet; only the tests' workflows do, such as the `morning_report` fixture.
 - **The server doesn't start** when a declared identity's variable is not set, when another workflow declares the same
   name or variable, or when the variable is an agent's key. No key is ever taken in place of another.
 - **Each run records both** `started_by*` (a person, an API key, or a schedule) and `runs_as*` (a person, an API key, or
@@ -288,7 +288,7 @@ gateway. The run records both who started it and what it runs as.
 
 **What would change it.** The gateway's owners won't issue an identity per workflow: then one platform identity, with
 each workflow's tools listed and enforced here, which is weaker. Separately, if the platform opens to many more people
-before the per-person token is live, add a list of allowed people to an agent's file.
+before the token naming the person is live, add a list of allowed people to an agent's file.
 
 ### 3. A workflow's settings live in its use case's folder, for now
 
@@ -388,7 +388,7 @@ calling the API on its own clock.
 | The scheduler of a durable-execution engine | Schedules, timers and waits for approval arrive together, but it is a new database or server to run. Becomes the answer when approval pauses are needed |
 
 Slack went last because it depends on the most: a Slack app, a connector to post replies, a ruling on whether a Slack
-user id proves a person, and the per-person token being live. Webhooks are mostly there: a sender that can send a bearer
+user id proves a person, and the token naming the person being live. Webhooks are mostly there: a sender that can send a bearer
 key can already start a workflow with an idempotency key.
 
 **What it commits the team to.**
@@ -422,7 +422,7 @@ key can already start a workflow with an idempotency key.
   agents in `GET /api/agents`.
 - **`SCHEDULER=off`** switches the scheduler off for the whole server, for local runs and for any instance beyond the
   first. A scheduled run that is under way is still resumed after a restart.
-- No use case in the repo has a schedule yet. `partnerships-news` gets its companies from its caller, so the caller
+- No use case in `use_cases/` has a schedule yet; the tests' `morning_report` fixture has one. `partnerships-news` gets its companies from its caller, so the caller
   starts it, as decided.
 
 **Settled while building.** The reasons are in [architecture](architecture.md#schedules), "Why it is built this way".
@@ -461,7 +461,7 @@ taken from the code, the docs or that history; where none was written down, the 
 **Why.** The research report that set the first slice ("ask as yourself") recommended building it on the existing proof
 of concept, and testing against stand-ins because no live system is reachable (pull request #5's context). The pages are
 in the server's image because the vibe environment deploys one image per repo (decision G13 in the AI adoption repo's
-decision log, still the case on 2026-12-18; see the [README](../README.md#deployment-vibe-app-environment)). Why the
+decision log, still the case on 2026-12-18; see the [README](../README.md#deployment)). Why the
 report preferred growing the proof of concept over a fresh start: **reason not recorded** in this repo.
 
 **Options considered.** A fresh repo, or a second app with its own image. The second is ruled out by the vibe
@@ -555,7 +555,7 @@ reason for one pod: two instances would each start a run for every slot.
 
 **What would change it.** Approval pauses (waits of days, reminders, expiry), or more than one pod.
 
-### 9. The per-person gateway token is off by default
+### 9. The token naming the person is off by default
 
 **Question.** When a person asks, does the gateway see the person, or the agent's service account?
 
@@ -599,7 +599,7 @@ until the real provider is shown to send them.
 **What it commits the team to.** A list of emails in settings, changed by a restart. Removing someone only at the
 provider takes up to 12 hours. Rights go by email, so a reused address inherits the old one's conversations and runs.
 
-**What would change it.** The per-person token being live (then rights come from the gateway), or groups from the real
+**What would change it.** The token naming the person being live (then rights come from the gateway), or groups from the real
 provider.
 
 ### 11. Only a conversation's owner may ask in it
@@ -610,7 +610,7 @@ provider.
 their own conversation.
 
 **Why.** "Only the owner may ask, because the answers come with the rights of whoever asks" ([identity](identity.md#conversations)).
-A review of the per-person token found the leak: with the token on, an admin asking in Bo's conversation would get rows
+A review of the token naming the person found the leak: with the token on, an admin asking in Bo's conversation would get rows
 under the admin's rights, stored in Bo's conversation and trace, which Bo can read even if the gateway would refuse him
 (pull request #7's review). With shared service keys everyone had the same rights, so the token is what made it a leak.
 
@@ -628,7 +628,7 @@ under the admin's rights, stored in Bo's conversation and trace, which Bo can re
 `API_GATEWAY_KEYS`, used for every domain agent. Without one, a run that needs an agent ends with an error. Programs
 don't get the apps data agent, which can't carry their identity.
 
-**Why.** Programs "borrowed the agents' data access" before (commit `1356b3c`). The research report's finding was that a
+**Why.** "Turns from the tool API used the agents' gateway keys, so a program borrowed their data access" (commit `1356b3c`). The research report's finding was that a
 program's turns lose the person entirely, so a program's runs should be treated as the program's own service identity,
 with its own grants at the gateway (pull request #6's context).
 
@@ -702,13 +702,13 @@ What the decisions commit the team to and is not done:
 
 ## Open questions
 
-- **The handoff's statements need confirming.** Decisions 1 and 2 lean on what the handoff says about the tool gateway.
+- **The handoff's statements need confirming.** Decisions 1 and 2 lean on what the handoff says about the MCP gateway.
   Ask its owners whether workflows can each get their own identity, and how long a new connector takes.
 - **The first real run.** Everything was tested against stand-ins only. Before more is built, what exists should run once
-  against the real sign-in provider and the real tool gateway with service keys
+  against the real sign-in provider and the real MCP gateway with service keys
   ([the checklist](operations.md#first-run-against-the-real-systems)), which first needs the lockfiles and registry config
   this repo lacks.
-- **The per-person token's format** is still to be agreed with the gateway's owners, and their side is not built yet
+- **The format of the token naming the person** is still to be agreed with the gateway's owners, and their side is not built yet
   (**Handoff, not verified**).
 - **When to stop growing the hand-written runner.** The schedule was a small addition; approval pauses are not. Do the
   engine comparison before building them.

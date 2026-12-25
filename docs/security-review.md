@@ -118,7 +118,7 @@ systems accept it.
 |---|---|
 | The real sign-in provider | its claims, its keys, and that it accepts the client secret with HTTP Basic |
 | The real gateway with service keys | the handshake, the tool names and prefixes, and what each account can reach |
-| The real gateway with the per-person token | everything under [What the gateway must do](identity.md#what-the-gateway-must-do) |
+| The real gateway with the token naming the person | everything under [What the gateway must do](identity.md#what-the-gateway-must-do) |
 | The usage log | that `X-Request-Id` reaches it unchanged |
 | A gateway tool called from a workflow's step | the handshake for a session per call, how the gateway refuses a tool that the identity isn't offered, and which tools return a structured result |
 | The apps data agent | the call has never been tried |
@@ -140,7 +140,7 @@ systems accept it.
 | Who can delete a run? | `entrypoints/run_api.py`: `delete_run` | `test_runs.py` |
 | Does a run go on after its starter lost access? | `entrypoints/run_api.py`: `may_still_run`; `run/workflows.py`: `open_to` | `test_runs.py`, `test_workflow_identity.py` |
 | Which credential goes to the gateway? | `gateways/mcp.py`: `_gateway`, `call_tool`; `identity/credentials.py`: `_gateway_key` | `test_chat.py`, `test_delegation.py`, `test_step_calls.py`, `test_workflow_identity.py` |
-| What does the per-person token say? | `identity/delegation.py`: `_mint` | `test_delegation.py` |
+| What does the token naming the person say? | `identity/delegation.py`: `_mint` | `test_delegation.py` |
 | Can a bad or unreviewed agent be loaded? | `run/manifests.py`: `_load`, `_read` | `test_manifests.py` |
 | Who sees the lists of agents and workflows, and do they hide secrets? | `entrypoints/admin.py`: `_inventory_reader`; `run/inventory.py` | `test_manifests.py`, `test_workflow_identity.py` |
 | Are the stored runs kept when the table gets its new columns? | `core/db.py`: `_add_started_by` | `test_workflow_identity.py` |

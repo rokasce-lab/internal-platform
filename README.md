@@ -1,162 +1,182 @@
 # internal-platform
 
-Monorepo for the AI adoption internal platform.
+The company's internal AI platform. It is one Python server, [`apps/agent-chat`](apps/agent-chat), that does AI work
+for the company's people and programs:
 
-| App | What it is | URL |
+- **a web chat**, where a signed-in person asks a question and an orchestrator passes it to data agents that query the
+  company's data through the MCP gateway;
+- **a tool API**, where a program asks the same agents with an API key;
+- **workflows**: fixed jobs of several steps that a project adds in its own folder in [`use_cases/`](use_cases/README.md).
+  A program or a person starts them, or a schedule does. Their runs survive a restart. The first use case is
+  [partnerships news](use_cases/partnerships_news/README.md).
+
+It signs people in with OpenID Connect, decides as whom each run acts, records every run, and reaches models only
+through nexos.ai (the model gateway) and every other system only through the company's MCP gateway. Its pages are one
+React app, [`apps/agent-chat-ui`](apps/agent-chat-ui), that the server serves as static files. Everything ships as one
+Docker image.
+
+Backend code is Python; only the pages are TypeScript.
+
+## Status
+
+This repo was **rebuilt from a redacted source export**, not cloned from the original. All of the server's code and
+tests are here, but a few files and company values were left out, and nothing has run against a real system yet.
+
+**Built, with tests that pass.** Sign-in with an allowlist, the web chat with its orchestrator, two data agents and one
+agent hosted in nexos.ai, the tool API, traces of every turn, prompts that admins edit with versions, the pass-through
+to business-context-service for its admin page, the record of every run, the workflow runner and its resuming after a
+restart, settings files per workflow, a service identity per workflow, schedules, gateway tool calls from a workflow's
+steps, the lists of agents and workflows for Security, and the first use case. `uv run pytest` in `apps/agent-chat`
+runs 442 tests.
+
+**Tested only against stand-ins.** The tests start fake versions of every outside system on localhost
+([`standins.py`](apps/agent-chat/tests/standins.py)). None of the following has ever been called for real:
+
+| System | What is still to be confirmed at the first real run |
+|---|---|
+| The sign-in provider | that it gives `email` and `email_verified`, in the ID token or at its UserInfo endpoint, and accepts the client secret with HTTP Basic. The log says why a sign-in was refused |
+| The MCP gateway | the MCP handshake (the client starts with `initialize`, not the newer protocol discovery), the tool names and prefixes, what each service account can reach, how it refuses a tool, and that it passes `X-Request-Id` on unchanged to its usage log |
+| The token that names a person to the gateway | everything: the claims and the shape of `act`, how the gateway gets the public key, clock difference. It is off by default, and the gateway's side isn't built ([what the gateway must do](docs/identity.md#what-the-gateway-must-do)) |
+| nexos.ai | the model calls, a model that searches the web for the partnerships news, and the apps data agent, which is called the same way legal-monitor calls its agent but has never been tried |
+| business-context-service | the pass-through to its admin page |
+| The vibe environment | the image, the 15-second proxy, the persistent `/data` |
+
+The full checklist for the first run is in [operations](docs/operations.md#first-run-against-the-real-systems).
+
+**To restore from the original repository** before the image can be built and deployed:
+
+| What | Why it is missing | Without it |
 |---|---|---|
-| [`apps/agent-chat`](apps/agent-chat) | The server (Python, FastAPI). Agentic harness PoC: orchestrator → domain agents → MCP gateway; sign-in for every page | https://internal-platform.internal.example |
-| [`apps/agent-chat-ui`](apps/agent-chat-ui) | All the pages, one React app (Aurora ReactKit) with one menu: chat, business context (`/business-context/`: products, builds, versions, and an editor of their text, except files uploaded via GitLab; for the service's admins), debug panel, agent prompts. Static files the server serves | same |
+| `apps/agent-chat/uv.lock` | left out of the export | the image can't be built; the tests install the newest versions that `pyproject.toml` allows. The original lockfile predates the `cronsim` dependency: run `uv lock` once it is back |
+| `apps/agent-chat-ui/pnpm-lock.yaml` | left out of the export | the image can't be built |
+| `apps/agent-chat-ui/.npmrc` | left out of the export: the private registry's configuration | the pages' UI kit (Aurora ReactKit, a private package) can't be installed, so the pages can't be installed, tested or built, here or in the image |
+| `PLACEHOLDER-GITLAB-PATH` in [`.gitlab-ci.yml`](.gitlab-ci.yml) | redacted: the GitLab group path of the shared build-image component | the GitLab pipeline can't publish the image |
+| The value of `NEXOS_APPS_AGENT_ID` | redacted: the apps data agent's id in nexos.ai | the apps data agent stays switched off |
 
-Decisions behind the PoC are in the AI adoption repo, agentic stream decision log (2026-12-17, grilling G1–G34).
+**Placeholders to confirm** with their owners: the `owner_team` of every agent in [`agents/`](agents) is
+`PLACEHOLDER-OWNER-TEAM`, and their `data_classes` were written from the agents' descriptions, not by their owners.
 
-Backend services are Python; only the pages are TypeScript.
+**Reconstructed by hand** where the export had `[REDACTED]`, from the surrounding code and tests: the build secret's
+file in the [`Dockerfile`](Dockerfile) (`/run/secrets/npm_token`), the `credentials: 'same-origin'` option of the fetch
+in [`business-context/api.ts`](apps/agent-chat-ui/src/business-context/api.ts), and the made-up secrets and API keys of
+the test fixtures.
 
-## Documentation
-
-| Page | What it answers |
-|---|---|
-| [Agents](docs/agents.md) | what an agent's file says, how to add one, and the list of all of them for Security |
-| [Architecture](docs/architecture.md) | what the parts are, how the code is laid out in layers, how a question becomes an answer, what is stored |
-| [Design decisions](docs/design.md) | what each layer owns and must not own, and why the platform is built the way it is: each decision, the options that lost, and what is decided but not built |
-| [Use cases](use_cases/README.md) | where a project's own workflows go, what they may import, and how the server finds them |
-| [Adding a use case](docs/adding-a-use-case.md) | a walkthrough with the first one, the partnerships news, as the example |
-| [Identity](docs/identity.md) | who may sign in and ask, and who the gateway sees |
-| [Configuration](docs/configuration.md) | every setting, the signing key, registering at a sign-in provider |
-| [Operations](docs/operations.md) | running, testing, the first run against real systems, joining traces to the gateway's log |
-| [Security review](docs/security-review.md) | what changed, what is trusted, known gaps |
-
-## Rebuilt from an export
-
-This repo was rebuilt from a redacted source export, not cloned from the original. The export replaced some values with
-`[REDACTED]` and left some files out.
-
-- **Reconstructed** from the surrounding code and tests: the build secret read in the `Dockerfile` (the
-  `npm_token` secret's file, `/run/secrets/npm_token`); the `credentials: 'same-origin'` option of the fetch in
-  `apps/agent-chat-ui/src/business-context/api.ts`; the test fixtures' secrets and API keys in
-  `apps/agent-chat/tests` (made-up test strings in the formats the code parses).
-- **Placeholders** for company values not known here: `PLACEHOLDER-GITLAB-PATH` (the GitLab group path of the shared
-  build-image component in `.gitlab-ci.yml`, and of this repo above), and an empty `NEXOS_APPS_AGENT_ID` in
-  `apps/agent-chat/.env.example`. The owner teams in [`agents/`](agents) are `PLACEHOLDER-OWNER-TEAM`, and the data
-  classes there were written from the agents' descriptions: their owners should fill in and confirm them.
-- **To restore from the original repo:** `apps/agent-chat/uv.lock` and `apps/agent-chat-ui/pnpm-lock.yaml` (the
-  lockfiles; the `Dockerfile` needs both), `apps/agent-chat-ui/.npmrc` (the private registry's config, which the pages'
-  install and the `Dockerfile` need), and the GitLab component path in `.gitlab-ci.yml`.
-
-Until then, the server's tests run with `uv run pytest` (uv resolves the dependencies without a lockfile), but the pages
-can't be installed, tested or built without the private registry, and the Docker image can't be built.
-
-## Deployment (vibe app environment)
-
-The repo lives at GitLab `PLACEHOLDER-GITLAB-PATH` (see [Rebuilt from an export](#rebuilt-from-an-export)) with the `vibe-app` topic. The vibe environment deploys **one image per repo**, so:
-
-- the root [`Dockerfile`](Dockerfile) builds the server and the pages into one image, running the tests of both. The business-context page is the admin page of business-context-service, which stays a separate service: agent-chat passes `/business-context/api/` on to it (`BUSINESS_CONTEXT_URL`). People sign in here; agent-chat tells the service who is asking (`BUSINESS_CONTEXT_TOKEN`), and the service's `ADMINS` decides who may use the page. Uploads pass through here too, so this app's route must allow request bodies as large as the service's does;
-- the pages' kit (Aurora ReactKit) comes from the private registry, read anonymously; if the registry ever wants a token, the pages' stage takes it as the optional build secret `npm_token` (the shared build-image component would need a way to pass `--secret`);
-- [`.gitlab-ci.yml`](.gitlab-ci.yml) publishes the image on every commit to `main`, tagged with the short SHA;
-- the URL comes from the repo name: `internal-platform.internal.example`.
-
-A second app with its own image can't be deployed as a vibe app without changing this (decision G13; still the case on 2026-12-18), hence the pages inside agent-chat's image.
-
-Configuration and secrets are GitLab CI/CD variables; see [`apps/agent-chat/.env.example`](apps/agent-chat/.env.example). The only persistent path is `/data`.
-
-## agent-chat
+## What is where
 
 ```
-Chat page (React, AI SDK's useChat)
-  └─ server (FastAPI): orchestrator (routes only, calls agents in parallel)
-       ├─ finance agent        ─┐  in-process; own gateway service account or the person's rights (tool API: the caller's account);
-       ├─ nordsec-base agent   ─┴─ tools allowed by backend prefix → MCP gateway
-       └─ apps-data agent (nexos.ai, over HTTP; people's turns only)
-Models: nexos.ai, one model for every agent, unless its file names another.
+agents/                  one reviewed YAML file per agent: prompt, model, gateway key variable, tool prefix
+apps/
+├── agent-chat/          the server (Python, FastAPI): src/agent_chat/ and its tests/
+└── agent-chat-ui/       the pages (React, TypeScript): chat, debug panel, prompts, business context
+docs/                    how it works, why, and how to run it
+use_cases/               one folder per use case: a project's own workflows; the first is partnerships_news
+Dockerfile               one image: the server and the built pages, running the tests of both
+.gitlab-ci.yml           publishes the image in the company's GitLab
+.github/workflows/       runs the server's tests on every pull request
 ```
 
-The server's code is in layers, one folder each, and a project's own workflows go in [`use_cases/`](use_cases/README.md),
-one folder per use case, which changes nothing in the server. The picture, what each layer may import, and where each
-module of the earlier flat package went are in [architecture](docs/architecture.md#layers).
+The server's package has one folder per layer:
 
 ```
-agents/                    the agents' files, one each
-use_cases/                 one folder per use case; the first is partnerships_news
 apps/agent-chat/src/agent_chat/
-├── main.py                the app, put together
-├── entrypoints/           where requests come in
-├── identity/              who is asking, and as whom the platform acts
-├── run/                   doing the work
-├── context/               the business context
-├── gateways/              the MCP gateway and the model gateway: the only ways out
-└── core/                  settings, database, traces
+├── main.py              the app, put together
+├── entrypoints/         where requests come in: web chat, tool API, runs and workflows, sign-in, admin, pages
+├── identity/            who is asking, and as whom the platform acts
+├── run/                 doing the work: agents, the workflow runner, the scheduler, loading use cases
+├── context/             business context: the pass-through, and a workflow's settings
+├── gateways/            the MCP gateway and the model gateway: the only ways out
+└── core/                settings, database, traces
 ```
 
-| In `apps/agent-chat/src/agent_chat` | |
-|---|---|
-| `main.py` | the app: security headers, startup and shutdown, the routers |
-| **`entrypoints/`** | |
-| `chat.py` | asking a question: the page's stream and the tool API |
-| `run_api.py` | reading and deleting the records of runs, starting a workflow |
-| `sign_in.py`, `conversations.py`, `admin.py`, `pages.py` | signing in and out; conversations and traces; the lists of agents and workflows and the prompts, for admins; the pages' files |
-| **`identity/`** | |
-| `oidc.py`, `auth.py` | sign-in at the OpenID Connect provider; the session cookie and programs' API keys |
-| `delegation.py` | the signed assertion that names the person to the MCP gateway |
-| `credentials.py` | who started a run and what it runs as; which gateway key whoever asks, or whatever a run runs as, gets |
-| **`run/`** | |
-| `agents.py` | one turn: the orchestrator calling the domain agents and the external one |
-| `loop.py` | one agent run: model call, tool calls, repeat |
-| `runs.py` | chat turns that go on when the request is cut |
-| `workflows.py` | fixed jobs of several steps, resumed after a restart; a step can keep its parts one by one, and call gateway tools as what its run runs as |
-| `schedule.py`, `scheduler.py` | when a workflow runs by itself (a cron expression in a timezone), and the loop that starts those runs |
-| `use_cases.py` | imports the use cases in [`use_cases/`](use_cases/README.md) when the server starts |
-| `manifests.py` | loads and checks the agents' files in [`agents/`](agents): default prompts, gateway accounts, allowed tools |
-| `inventory.py` | the lists of every agent and every workflow, for admins and `INVENTORY_READERS` at `/api/agents` and `/api/workflows` |
-| `definitions.py` | the orchestrator's default prompt |
-| `prompts.py` | the prompts as admins edited them at `/admin/prompts`, with versions |
-| **`context/`** | |
-| `business_context.py` | the pass-through to business-context-service |
-| `workflow_settings.py` | a workflow's settings: files in its use case's folder, checked at startup, with a version that each run records |
-| **`gateways/`** | |
-| `mcp.py` | the connection to the MCP gateway and the tools an agent may use there; the call of a gateway tool for a workflow's step |
-| `model.py` | one model call through nexos.ai, the call to an agent hosted there, and the plain model call for a workflow's step |
-| **`core/`** | |
-| `settings.py` | every setting, from environment variables |
-| `messages.py` | the chat page's message format (the AI SDK's UI messages and stream) |
-| `tracer.py`, `db.py` | traces of turns and of workflows' steps, conversations and runs in SQLite |
+What each layer may import, and a line on every module, are in [architecture](docs/architecture.md#layers).
 
-- **Sign-in:** at an OpenID Connect provider, for people on an allowlist in this app; with no allowlist set, nobody can sign in. Sessions last 12 hours. See [identity](docs/identity.md#signing-in).
-- **Data access:** the agents reach the MCP gateway with service accounts by default. Naming the person to the gateway instead is optional and off by default. See [gateway credentials](docs/identity.md#gateway-credentials).
-- **Tool API:** programs ask with `POST /api/agent` and an API key. See [entry points](docs/architecture.md#entry-points).
-  - *Data access:* each name in `API_KEYS` needs its own gateway service account, whose key is under the same name in `API_GATEWAY_KEYS`. Without one, a run that needs an agent ends with an error.
-  - *Migrating:* `API_KEYS` keeps its format, but its keys used to borrow the agents' accounts. Before deploying, create a gateway service account for each program with the tools it needs, and set `API_GATEWAY_KEYS`. Programs also lose the nexos.ai apps-data agent.
-- **Traces:** every turn is stored with its full contents and shown at `/debug`: people see their own, `ADMIN_EMAILS` see all. Only its owner can ask in a conversation. They [join to the gateway's usage log](docs/operations.md#joining-a-trace-to-the-gateways-usage-log) by request id.
-- **Agents:** one reviewed file each in [`agents/`](agents). A mistake in one, or a missing key, stops the server at startup. See [agents](docs/agents.md).
-  - *Migrating:* the `MCP_TOOL_PREFIX_*` variables are gone. If an environment set another prefix, [move it into the agent's file](docs/agents.md#migrating-from-mcp_tool_prefix_) before deploying.
-- **Runs:** every chat turn and workflow run is recorded with who started it, what it ran as, how it ended and what it used. Workflow runs also have their steps, and go on after a restart. See [runs and workflows](docs/architecture.md#runs-and-workflows).
-  - *Service identities:* a workflow can declare its own account at the MCP gateway. Its runs then run as that, whoever started them; a workflow without one runs as its starter. A workflow can also name the people who may start it. `GET /api/workflows` lists every workflow for admins and `INVENTORY_READERS`. See [runs](docs/identity.md#runs).
-  - *Migrating:* nothing to do by hand. The first start adds the columns that say who started a run to the table of runs, and fills them in for the runs that are there. See [storage](docs/architecture.md#storage).
-  - *Schedules:* a workflow with a service identity can declare a schedule: a cron expression, a timezone and the parameters of its scheduled runs. The server then starts one run for each slot, as that identity. What became of each slot is recorded, and an admin can switch one schedule off and on without a deploy. `SCHEDULER=off` switches all of them off. See [schedules](docs/architecture.md#schedules).
-- **Use cases:** a project's workflows live in their own folder in [`use_cases/`](use_cases/README.md), which the server imports at startup. The first is [partnerships news](use_cases/partnerships_news/README.md): a program hands over companies and reads back the news events worth the partnerships team's time. [Adding a use case](docs/adding-a-use-case.md) uses it as the example.
-  - *For programs:* an API key can now read the runs it started, with their results (`GET /api/runs/<id>`).
-- **Prompts:** admins edit them at `/admin/prompts`, with versions. See [prompt versions](docs/architecture.md#prompt-versions).
-- **One pod only:** running turns are kept in memory, and a second pod would start every scheduled run a second time. See [limits](docs/architecture.md#limits-of-the-current-deployment).
+## Run the server's tests
 
-### Run locally
-
-Needs uv (Python 3.14), Node 24 and pnpm 10.17.0.
+Needs [uv](https://docs.astral.sh/uv/). It uses Python 3.14 (from `.python-version`), and downloads it if the machine
+doesn't have it.
 
 ```bash
 cd apps/agent-chat
-cp .env.example .env.local   # fill it in; set DATA_DIR=./data, and OIDC_REDIRECT_URL to a localhost address the provider knows
-uv run --env-file .env.local agent-chat   # the API, http://localhost:3000
 uv run pytest
+```
 
-cd ../agent-chat-ui          # in a second terminal
-pnpm install
-pnpm dev                     # the pages, http://localhost:5173; their API is the server above
-pnpm mock                    # or, without a server: http://localhost:5173/business-context/ with made-up products
+The tests need no settings and no network beyond installing the packages from PyPI. They take about a minute and a
+half.
+
+`uv run` writes `apps/agent-chat/uv.lock`, as there is none in the repo yet. **Don't commit it**: the original lockfile
+is to be restored (see [Status](#status)).
+
+The same tests run on every pull request ([`server-tests.yml`](.github/workflows/server-tests.yml)) and when the image
+is built.
+
+## What works without company access
+
+| You can | You can't |
+|---|---|
+| run the server's tests, which use stand-ins for every outside system | install, test or build the pages: their UI kit comes from the private registry |
+| start the server locally with made-up agent keys (see [operations](docs/operations.md#run-it-locally)). It starts, and the tool API answers, though every answer is an error until nexos.ai is configured | sign in: that needs a registration at an OpenID Connect provider |
+| read and change the code of the server and the use cases, with tests | get answers: the agents need nexos.ai and the MCP gateway, and their keys |
+| | build the Docker image: it needs the lockfiles and the private registry |
+| | read the earlier decision log, which is in another of the company's repositories |
+
+## Reading order
+
+| Read | To learn |
+|---|---|
+| 1. [Architecture](docs/architecture.md) | the parts, the layers, how a question becomes an answer, runs and workflows, schedules, what is stored |
+| 2. [Identity](docs/identity.md) | who may sign in and ask, who the gateway sees, as whom a run acts |
+| 3. [Design decisions](docs/design.md) | why it is built this way: each decision, the options that lost, and what is decided but not built |
+| 4. [Use cases](use_cases/README.md), then [Adding a use case](docs/adding-a-use-case.md) | where a project's workflows go and what they may use, with the first use case as a walkthrough |
+| 5. [Agents](docs/agents.md) | what an agent's file says, what is checked at startup, the lists of agents and workflows |
+| 6. [Configuration](docs/configuration.md) | every setting, and registering the app at a sign-in provider |
+| 7. [Operations](docs/operations.md) | running it, the first run against real systems, joining traces to the gateway's log, everyday tasks |
+| 8. [Security review](docs/security-review.md) | what is trusted, the known gaps, and where to look first in the code |
+
+[`apps/agent-chat-ui/AGENTS.md`](apps/agent-chat-ui/AGENTS.md) has the rules for the pages' code.
+
+Comments in the code cite decisions by number, such as G13 or G32. They are the decisions of the proof of concept, in
+the agentic stream's decision log of the AI adoption repo (2026-12-17, G1 to G34), which is outside this repo. The
+platform's later decisions are in [design decisions](docs/design.md).
+
+## Run it locally
+
+The server and the pages, with a sign-in provider of your own. [Operations](docs/operations.md#run-it-locally) says
+which settings to change.
+
+```bash
+cd apps/agent-chat
+cp .env.example .env.local                # then fill it in
+uv run --env-file .env.local agent-chat   # the server, http://localhost:3000
+
+cd apps/agent-chat-ui                     # from the repo's root, in a second terminal; needs Node 24 and pnpm 10.17.0
+pnpm install                              # needs the private registry
+pnpm dev                                  # the pages, http://localhost:5173, using the server above
+pnpm mock                                 # or, without a server: the business context page with made-up products
 pnpm test && pnpm typecheck
 ```
 
-### Not yet confirmed
+## Deployment
 
-- **Sign-in provider:** sign-in is tested against a stand-in only. Check on the first run that the real provider gives `email` and `email_verified`, in the ID token or at its UserInfo endpoint; the log says why a sign-in was refused.
-- **nexos apps-data agent:** [`model.py`](apps/agent-chat/src/agent_chat/gateways/model.py) calls it on the chat completions endpoint with the agent id as `model` and an agent-scope key in `X-Api-Key`, the same call legal-monitor makes. Not yet tried against the real agent.
-- **Request ids:** that the gateway passes `X-Request-Id` on unchanged to the servers that write the usage log. The tests only check what this server sends.
-- **Person assertions:** tested against a stand-in only. To agree with the gateway's owners: the claims and `act`'s shape; that one `jti` may come with many requests; that a session goes on when its assertion is replaced by a newer one for the same person; how they get the public key; how much clock difference they allow.
-- **ToolHive handshake:** the MCP client skips the newer protocol discovery and starts with `initialize`. Check against the gateway on the first run.
+The original repository lives in the company's GitLab, at a path redacted here (`PLACEHOLDER-GITLAB-PATH`), with the
+`vibe-app` topic. The vibe app environment deploys **one image per repo** (decision G13 in the AI adoption repo's
+decision log, still the case on 2026-12-18), so:
+
+- the root [`Dockerfile`](Dockerfile) builds the server and the pages into one image, running the tests of both;
+- [`.gitlab-ci.yml`](.gitlab-ci.yml) publishes the image on every commit to `main`, tagged with the short SHA;
+- the app's address comes from the repo's name: `internal-platform.internal.example`;
+- settings and secrets are GitLab CI/CD variables, listed in [configuration](docs/configuration.md); the only
+  persistent path is `/data`;
+- it runs as **one pod**: running turns are kept in memory, and a second pod would start every scheduled run a second
+  time ([limits](docs/architecture.md#limits-of-the-current-deployment)).
+
+The pages' UI kit comes from the private registry, read anonymously. If the registry ever wants a token, the pages'
+build stage takes it as the optional build secret `npm_token`; the shared build-image component would then need a way to
+pass `--secret`.
+
+The business context page is the admin page of business-context-service, which is a separate service with its own repo.
+The server passes `/business-context/api/` on to it (`BUSINESS_CONTEXT_URL`) and tells it who is asking
+(`BUSINESS_CONTEXT_TOKEN`); the service's own `ADMINS` setting decides who may use the page. Uploads pass through this
+server too, so its route must allow request bodies as large as the service's does.
+
+Deploying over a version from before agent files, program gateway keys or service identities needs a few changes first:
+see [upgrading a deployment](docs/operations.md#upgrading-a-deployment).
